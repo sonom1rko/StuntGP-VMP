@@ -195,6 +195,12 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 | 817 | `source_score_popup_update_x64.asm` | 4 | 423 | fcom, fcomp, fcompp, fdiv, fild, fistp, fldcw, fnstsw, fstcw, fsubr | sì | main_audio_integration.cmake |
 
 
+Avanzamento al 2 novembre 2026 (sessione interrotta per limite d'uso):
+- `source_vehicle_draw_graph` portato (2.5, commit `24546b3`) e collegato a `race_session` fuori da Windows;
+- `source_race_scene_small_children` + `source_scene_crt_power` rimandati: sono legati alla decisione A, perché trasportano lo status word x87 e la `pow`. Ogni risultato normale della `pow` ha 53 bit (è un `double` esatto), quindi non serve un `float80`. Prima va deciso **come integrare CORE-MATH** (sorgenti nel repo o download in build);
+- `source_vehicle_strip_producer` è in corso: l'interprete è già esteso (macro con parametri, `movzx`, `fsqrt`, `fdivr`); manca la traduzione. Nota: `41CC8C` restituisce AH con TOP=6 (`0x30`);
+- i numeri casuali dei test differiscono tra x86-64 e aarch64 (libstdc++ usa `long double` in `generate_canonical`). Ogni piattaforma confronta comunque in modo rigoroso sui propri input.
+
 Prossimo passo: i 10 `.asm` di `race_session` (pipeline di disegno della gara), dal più piccolo:
 1. `source_race_scene_small_children` (112 righe);
 2. `source_vehicle_draw_graph` (120);
