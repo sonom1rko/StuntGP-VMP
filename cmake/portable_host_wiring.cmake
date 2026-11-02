@@ -55,3 +55,74 @@ target_link_libraries(retail_world_material_loading PUBLIC source_pmd_material_l
 add_library(session_effect_resources STATIC src/session_effect_resources.cpp)
 target_link_libraries(session_effect_resources PUBLIC effect_particle_sprites effect_particle_lifetime retail_world_sprite_model)
 target_link_libraries(retail_world_material_loading PUBLIC session_effect_resources)
+
+# race_session without the Windows runtime (porting step D). Its own sources include
+# no Windows header; the audio owner is the no-output host of platform_audio_null.cpp
+# (Fase 3 replaces it). Only the sources the portable targets reach are listed;
+# the menu, renderer and MASM children of race_session stay Windows-only.
+add_library(platform_audio STATIC src/platform_audio_null.cpp)
+target_link_libraries(platform_audio PUBLIC pcm_wave retail_audio_startup)
+add_library(race_session STATIC src/race_session.cpp src/race_session_platform.cpp src/race_session_lifecycle.cpp
+                                src/race_session_vehicle_tick.cpp src/race_session_music.cpp
+                                src/source_scene_reset_prefix.cpp src/source_rail_reset.cpp
+                                src/source_track_splines.cpp src/source_track_collision.cpp)
+target_link_libraries(race_session PUBLIC platform_audio)
+foreach(dependency source_allocation_bank retail_pause_menu_rows retail_race_initialization retail_game_text
+    retail_gameplay_configuration retail_track_normal_allocation retail_track_part_initialization retail_frontend_state
+    retail_world_polygon_frame retail_world_sprite_model retail_level_curves retail_level_lighting retail_color_tables
+    retail_viewport retail_world_globals retail_lighting scene_resources vehicle_trails retail_world_view_prefix
+    retail_time_trial_lifecycle retail_normal_race_lifecycle retail_vehicle_tick_composition retail_model_matrices
+    retail_trail_render track_part_animation retail_tick_clock retail_hud_lifetime contact_ai_stunts retail_ai_rival
+    retail_audio_playback retail_audio_environment world_model_draw retail_camera_frame retail_camera_vehicle
+    session_effect_resources source_world_span track_contact)
+  target_link_libraries(race_session PUBLIC ${dependency})
+endforeach()
+
+# Owners held by RaceSessionPlatform. These .cmake files are already portable and
+# only need race_session, so they are included as they are (with their tests).
+include(cmake/source_boot_config.cmake)
+include(cmake/source_frontend_resource_memory.cmake)
+include(cmake/source_application_literals.cmake)
+# Shared implementations that main_loader_integration.cmake and models_combined.cmake
+# add to these two libraries on Windows (all portable).
+target_sources(source_application_literals PRIVATE src/source_script_path_formatter.cpp
+  src/source_music_volume_literal.cpp src/source_window_literals.cpp src/source_application_crt_error.cpp
+  src/source_crt_os_error.cpp src/source_crt_os_error_table.cpp)
+target_sources(source_boot_config PRIVATE src/source_archive_release.cpp)
+# source_input.cmake also holds the Win32 keyboard/DirectInput libraries; only its storage is portable.
+add_library(source_input_storage STATIC src/source_input_storage.cpp)
+target_link_libraries(source_input_storage PUBLIC project_options)
+target_link_libraries(race_session PUBLIC source_input_storage)
+# No Win32 window or WinMM timer periods on this host yet (Fase 3): both refuse explicitly.
+add_library(window_input_owner STATIC src/window_input_owner_unavailable.cpp)
+target_link_libraries(window_input_owner PUBLIC project_options)
+target_link_libraries(race_session PUBLIC window_input_owner)
+target_sources(race_session PRIVATE src/source_music_period_owner.cpp src/source_music_period_unavailable.cpp)
+
+# native_tick_splines.cmake: spline resolution on the platform's live world, and
+# the decoded file form used by tests (same declarations as on Windows).
+add_library(track_spline_resolution STATIC src/spline_resolution.cpp)
+target_link_libraries(track_spline_resolution PUBLIC race_session source_pmd_spline)
+target_link_libraries(race_session PUBLIC track_spline_resolution)
+add_library(decoded_track_splines STATIC src/decoded_track_splines.cpp)
+target_link_libraries(decoded_track_splines PUBLIC contact_rail retail_ai_automatic retail_spline)
+target_link_libraries(contact_rail PUBLIC track_spline_resolution retail_spline)
+target_link_libraries(retail_ai_automatic PUBLIC track_spline_resolution)
+target_link_libraries(retail_vehicle_tick PUBLIC track_spline_resolution retail_ai_automatic)
+foreach(sgn_spline_test contact_rail_oracle vehicle_ai_automatic_oracle vehicle_ai_automatic_tests)
+  target_link_libraries(${sgn_spline_test} PRIVATE decoded_track_splines)
+endforeach()
+
+# Recovered DirectSound stages on the no-output host. source_audio_enumeration.cmake is
+# portable (its native parts are WIN32-only); source_audio_default_device.cmake returns
+# outside the Windows runtime, so its two libraries are declared here the same way.
+include(cmake/source_audio_enumeration.cmake)
+add_library(source_audio_default_device STATIC src/source_audio_default_device.cpp)
+target_link_libraries(source_audio_default_device PUBLIC platform_audio source_audio_enumeration)
+add_library(source_audio_default_device_session STATIC src/source_audio_default_device_session.cpp)
+target_link_libraries(source_audio_default_device_session PUBLIC race_session source_audio_default_device)
+if(BUILD_TESTING)
+  add_executable(platform_audio_null_tests tests/platform_audio_null_tests.cpp)
+  target_link_libraries(platform_audio_null_tests PRIVATE source_audio_default_device_session)
+  add_test(NAME platform_audio_null_contracts COMMAND platform_audio_null_tests)
+endif()
