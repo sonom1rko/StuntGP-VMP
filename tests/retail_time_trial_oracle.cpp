@@ -1,6 +1,7 @@
 #include "replay_fixture_cursor_codec.hpp"
 #include "sgn/retail_time_trial.hpp"
 #include "contact_solver_state.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <fstream>
