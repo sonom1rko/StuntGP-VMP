@@ -20,7 +20,7 @@ extern "C" void sgn_source_sprite_cross_43462f(const void *, const void *, void 
 namespace {
 using namespace sgn::retail::portable_x87;
 using sgn::test::x87::AsmProcedure;
-std::uint64_t cases{}, nan_cases{};
+std::uint64_t cases{}, nan_cases{}, nan_payload_differences{};
 std::mt19937_64 random_bits{0x5d4c0de43462full};
 // cancelling: two mantissas and three exponents 60 bits apart. Products of equal
 // magnitude and opposite sign cancel exactly next to terms more than 53 bits
@@ -48,7 +48,7 @@ void compare(const std::array<float, 4> &expected, const std::array<float, 4> &a
     bool nan = false;
     for (unsigned k = 0; k < 3; ++k) {
         const auto e = std::bit_cast<std::uint32_t>(expected[k]), a = std::bit_cast<std::uint32_t>(actual[k]);
-        if (std::isnan(expected[k]) && std::isnan(actual[k])) { nan = true; continue; }
+        if (std::isnan(expected[k]) && std::isnan(actual[k])) { nan = true; nan_payload_differences += e != a; continue; }
         if (e != a) {
             std::cerr << what << " word " << k << ": expected 0x" << std::hex << e << " got 0x" << a << std::dec << " (case " << cases << ")\n";
             throw std::runtime_error("bit mismatch");
@@ -99,7 +99,7 @@ int main(int argc, char **argv) try {
 #else
     const bool native = false;
 #endif
-    std::cout << "{\"passed\":true,\"comparisons\":" << cases << ",\"nan_comparisons\":" << nan_cases
+    std::cout << "{\"passed\":true,\"comparisons\":" << cases << ",\"nan_comparisons\":" << nan_cases << ",\"nan_payload_differences\":" << nan_payload_differences
               << ",\"native_asm_compared\":" << (native ? "true" : "false") << "}\n";
     return 0;
 } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
