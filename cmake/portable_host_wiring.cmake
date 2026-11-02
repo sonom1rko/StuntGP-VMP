@@ -182,8 +182,18 @@ target_sources(race_session PRIVATE src/host_wide_race_view.cpp)
 target_sources(race_session PRIVATE src/source_vehicle_draw_graph.cpp src/source_vehicle_strip_producer.cpp
                                     src/source_race_scene_small_children.cpp src/source_scene_crt_power.cpp
                                     src/source_vehicle_update_dispatch.cpp src/source_impact_particle_update.cpp
-                                    src/source_race_hud_draw.cpp)
+                                    src/source_race_hud_draw.cpp src/source_race_ring_render.cpp)
 target_link_libraries(race_session PUBLIC source_vehicle_draw_graph_portable source_vehicle_strip_producer_portable
                                           source_race_scene_small_children_portable source_scene_crt_power_portable
                                           source_vehicle_update_dispatch_portable source_impact_particle_update_portable
-                                          source_race_hud_draw_portable)
+                                          source_race_hud_draw_portable source_race_ring_render_portable)
+
+# source_race_ring_render.cmake on Windows: the host x87 transport of the ring/screen receivers.
+# Here the RingX87 leaves come from the software unit of source_ring_x87_portable.
+add_library(source_ring_transport STATIC src/source_screen_transport.cpp)
+target_link_libraries(source_ring_transport PUBLIC project_options source_allocation_bank source_ring_x87_portable)
+foreach(receiver race_session retail_screen_polygons retail_screen_polygon_submission retail_lighting retail_trail_packets)
+  if(TARGET ${receiver})
+    target_link_libraries(${receiver} PRIVATE source_ring_transport)
+  endif()
+endforeach()

@@ -1,7 +1,9 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#if defined(_MSC_VER)
 #include <intrin.h>
+#endif
 namespace sgn::retail
 {
 // NEW host x87 transport. Individually ordered source ops.
@@ -20,6 +22,10 @@ namespace sgn::retail
 // remain so. Consequently publish()/recapture() and construction/destruction
 // have no work left. Rule unchanged for callers: never call an x87 MASM helper
 // between ops of a live RingX87 outside a publish()..recapture() window.
+//
+// NEW, porting macOS/Linux (Fase 2): builds without MASM define the sgn_ring_x87n_* leaves in
+// src/source_ring_x87_portable.cpp on a per-thread software x87 state that plays the part of
+// the host unit; this class is unchanged.
 enum class RingX87Op : std::uint32_t
 {
     fld32,
@@ -188,7 +194,11 @@ class RingX87
             r = sgn_ring_x87n_fistp64(v);
             break;
         default:
+#if defined(_MSC_VER)
             __debugbreak();
+#else
+            __builtin_trap(); // NEW, porting macOS/Linux: same closed-enum stop
+#endif
             r = v;
             break; // former closed-enum INT3
         }

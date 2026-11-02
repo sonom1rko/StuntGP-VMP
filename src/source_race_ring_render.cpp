@@ -5,6 +5,7 @@
 #include <cstring>
 #include <type_traits>
 #include "sgn/source_ring_x87.hpp"
+#include "sgn/detail/source_ring_arguments.hpp" // shared with both 41E792/41EE41 forms
 #include "sgn/source_screen_transport.hpp"
 #include "sgn/host_profiler.hpp"
 #include "sgn/host_wide_race_view.hpp"
@@ -16,20 +17,6 @@ extern "C" std::uint32_t sgn_source_ring_depth_41ee19(const void *) noexcept;
 extern "C" void sgn_source_ring_mul_float(const float *, const float *, float *) noexcept;
 extern "C" std::uint32_t sgn_source_ring_mul_integer(const float *, const float *) noexcept;
 extern "C" std::uint32_t sgn_source_ring_uint_alpha(const std::uint32_t *, const float *) noexcept;
-struct SourceRingPointInputs
-{
-    const void *shape;
-    const float *matrix;
-    const void *point;
-    const float *width;
-};
-struct SourceRingScreenInputs
-{
-    const void *profile;
-    const void *point;
-    const float *scale;
-    void *frame;
-};
 static_assert(sizeof(SourceRingPointInputs) == 32 && offsetof(SourceRingPointInputs, width) == 24);
 static_assert(sizeof(SourceRingScreenInputs) == 32 && offsetof(SourceRingScreenInputs, frame) == 24);
 extern "C" void sgn_source_ring_world_point_41e792(const SourceRingPointInputs *, void *) noexcept;

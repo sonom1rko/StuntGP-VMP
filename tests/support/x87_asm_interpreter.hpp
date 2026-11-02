@@ -151,6 +151,26 @@ class AsmProcedure
     std::uint64_t run(std::initializer_list<std::uint64_t> arguments) const
     {
         State s;
+        return run_in(s, arguments, true);
+    }
+    std::uint64_t run(std::uint64_t rcx, std::uint64_t rdx = 0, std::uint64_t r8 = 0, std::uint64_t r9 = 0) const
+    {
+        return run({rcx, rdx, r8, r9});
+    }
+    std::size_t size() const noexcept
+    {
+        return code_.size();
+    }
+    class Session;
+    // Runs the procedure on an x87 state that persists across calls (registers, depth,
+    // control word, condition codes), as the live host FPU does between the native
+    // RingX87 leaf procedures. The stack does not have to be empty at RET.
+    std::uint64_t run(Session &session, std::uint64_t rcx) const;
+
+  private:
+    struct State;
+    std::uint64_t run_in(State &s, std::initializer_list<std::uint64_t> arguments, bool empty_at_ret) const
+    {
         s.data = data_.get();
         const std::array<unsigned, 4> registers{1, 2, 8, 9};
         const auto entry = reinterpret_cast<std::uint64_t>(s.frame.data() + s.frame.size() / 2);
@@ -169,7 +189,7 @@ class AsmProcedure
             const auto &i = code_[pc];
             if (i.op == "ret")
             {
-                if (s.depth != 0)
+                if (empty_at_ret && s.depth != 0)
                     fail(i, "x87 stack not empty at RET");
                 if (s.gpr[4] != entry)
                     fail(i, "RSP not restored at RET");
@@ -179,16 +199,6 @@ class AsmProcedure
         }
         throw std::runtime_error("procedure ended without RET");
     }
-    std::uint64_t run(std::uint64_t rcx, std::uint64_t rdx = 0, std::uint64_t r8 = 0, std::uint64_t r9 = 0) const
-    {
-        return run({rcx, rdx, r8, r9});
-    }
-    std::size_t size() const noexcept
-    {
-        return code_.size();
-    }
-
-  private:
     enum class Kind
     {
         none,
@@ -225,6 +235,7 @@ class AsmProcedure
         std::uint8_t sticky = 0; // status word bits 0..7 (exception flags, SF, ES)
         bool c1 = false, c1_known = true, sticky_known = true;
         bool al_unknown = false; // AL holds exception flags that are not modelled
+        bool lenient_status = false; // Session: unmodelled C1/flags read as 0 instead of failing
         alignas(16) std::array<std::uint8_t, 1024> frame{};
     };
     std::vector<Instruction> code_;
@@ -387,7 +398,7 @@ class AsmProcedure
                     o.width = width;
             // Unsized (e.g. FNSTENV [RSP]): width 0, rejected by any instruction that needs a size.
             const auto inside = std::string(trim(std::string_view(t).substr(bracket + 1, t.find(']') - bracket - 1)));
-            const auto plus = inside.find('+');
+            const auto plus = inside.find_first_of("+-");
             const auto base = std::string(trim(std::string_view(inside).substr(0, plus)));
             Register r{};
             if (reg(base, r))
@@ -399,7 +410,11 @@ class AsmProcedure
             else
                 o.reg = 16, o.label = base; // .const label (RIP-relative in the object file)
             if (plus != std::string::npos)
+            {
                 o.value = number_value(std::string_view(inside).substr(plus + 1), line);
+                if (inside[plus] == '-')
+                    o.value = -o.value; // [r11-0e4h]
+            }
             return o;
         }
         Register r{};
@@ -558,6 +573,9 @@ class AsmProcedure
     // receives them with every exception masked (then B/ES is 0 and only AL is unknown).
     static std::uint16_t status_word(State &s, const Instruction &i, bool to_ax)
     {
+        if (s.lenient_status)
+            return static_cast<std::uint16_t>(unsigned{s.c0} << 8 | unsigned{s.c2} << 10 | ((8 - s.depth) & 7) << 11 |
+                                              unsigned{s.c3} << 14);
         if (!s.c1_known)
             fail(i, "status word read while C1 is not modelled");
         if (!s.sticky_known && !(to_ax && (s.control & 0x3f) == 0x3f))
@@ -662,6 +680,12 @@ class AsmProcedure
             write_int(s, i, i.a, read_int(s, i, i.b)), (void)width_of(i);
         else if (op == "movzx")
             write_int(s, i, i.a, read_int(s, i, i.b));
+        else if (op == "setz" || op == "sete" || op == "setnz" || op == "setne")
+        {
+            if (i.a.kind != Kind::gpr || i.a.width != 1)
+                fail(i, "SETcc needs an 8-bit register");
+            write_int(s, i, i.a, (op == "setz" || op == "sete") == s.zf ? 1 : 0);
+        }
         else if (op == "cmove" || op == "cmovne")
         {
             const bool condition = op == "cmove" ? s.zf : !s.zf;
@@ -866,4 +890,33 @@ class AsmProcedure
         return pc + 1;
     }
 };
+class AsmProcedure::Session
+{
+    friend class AsmProcedure;
+    State s_;
+
+  public:
+    Session()
+    {
+        s_.lenient_status = true;
+    }
+    unsigned depth() const noexcept
+    {
+        return s_.depth;
+    }
+    double st(unsigned k) const
+    {
+        if (k >= s_.depth)
+            throw std::logic_error("Session::st: empty register");
+        return s_.st[s_.depth - 1 - k];
+    }
+    std::uint16_t control() const noexcept
+    {
+        return s_.control;
+    }
+};
+inline std::uint64_t AsmProcedure::run(Session &session, std::uint64_t rcx) const
+{
+    return run_in(session.s_, {rcx}, false);
+}
 } // namespace sgn::test::x87
