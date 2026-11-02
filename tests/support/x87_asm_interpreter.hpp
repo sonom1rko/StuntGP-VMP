@@ -510,6 +510,10 @@ class AsmProcedure
         const std::uint64_t index = m.scale ? s.gpr[m.index] * m.scale : 0;
         return reinterpret_cast<std::uint8_t *>(s.gpr[m.reg] + index + static_cast<std::uint64_t>(m.value));
     }
+    static unsigned width_of_operand(const Operand &o)
+    {
+        return o.width;
+    }
     static std::uint64_t mask(unsigned width)
     {
         return width == 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (8 * width)) - 1;
@@ -552,7 +556,9 @@ class AsmProcedure
     static unsigned width_of(const Instruction &i)
     {
         const auto w = i.a.kind == Kind::imm ? i.b.width : i.a.width;
-        if (i.a.kind != Kind::imm && i.b.kind != Kind::imm && i.b.kind != Kind::none && i.a.width != i.b.width)
+        const bool shift_by_cl = (i.op == "shr" || i.op == "shl" || i.op == "sar") && i.b.kind == Kind::gpr &&
+                                 i.b.reg == 1 && i.b.width == 1 && i.b.shift == 0; // count in CL
+        if (!shift_by_cl && i.a.kind != Kind::imm && i.b.kind != Kind::imm && i.b.kind != Kind::none && i.a.width != i.b.width)
             fail(i, "operand widths differ");
         return w;
     }
@@ -822,6 +828,15 @@ class AsmProcedure
                 fail(i, "only MOVSS XMM0,DWORD PTR [m] is modelled");
             s.xmm0 = static_cast<std::uint32_t>(read_int(s, i, i.b));
         }
+        else if (op == "mul" && i.b.kind == Kind::none)
+        {
+            if (width_of_operand(i.a) != 4)
+                fail(i, "only MUL r/m32 is modelled");
+            const std::uint64_t product = (s.gpr[0] & 0xffffffffull) * (read_int(s, i, i.a) & 0xffffffffull);
+            s.gpr[0] = product & 0xffffffffull; // EAX, EDX: 32-bit writes clear the upper halves
+            s.gpr[2] = product >> 32;
+            s.cf = (product >> 32) != 0, s.cf_known = true;
+        }
         else if (op == "neg")
         {
             const auto r = 0 - read_int(s, i, i.a);
@@ -998,6 +1013,14 @@ class AsmProcedure
             require_arithmetic_control(s, i);
             s.c1_known = false, s.sticky_known = false;
             st(s, i, 0) = std::sqrt(st(s, i, 0)); // correctly rounded, as FSQRT under PC53
+        }
+        else if (op == "fcompp")
+        {
+            if (i.a.kind != Kind::none)
+                fail(i, "only FCOMPP without operands is modelled");
+            compare(s, st(s, i, 0), st(s, i, 1));
+            pop(s, i);
+            pop(s, i);
         }
         else if (op == "fcom" || op == "fcomp")
         {

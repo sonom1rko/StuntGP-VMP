@@ -43,4 +43,12 @@ void selection_player_x(const std::uint32_t *in, std::uint32_t *out) noexcept;  
 void selection_frame_xy(const std::uint32_t *in, std::uint32_t *out) noexcept;         // {phase, int, x, y} -> {x, y}
 std::uint32_t menu_fill_alpha(std::uint32_t bits) noexcept;                            // src/source_menu_fill_portable.cpp
 void menu_fill_geometry(std::uint32_t *descriptor, const std::uint32_t *rectangle, std::uint32_t row) noexcept;
+void modify_numeric(const std::uint32_t *in, std::uint32_t *out, std::uint32_t expression) noexcept; // 0..15
+void enter_name_fraction(const std::uint32_t *in, std::uint32_t *out) noexcept;     // src/source_enter_name_portable.cpp
+void enter_name_linear_43d8f0(const std::uint32_t *in, std::uint32_t *out) noexcept; // {current, target, step}
+void enter_name_integer_float(const std::uint32_t *in, std::uint32_t *out) noexcept;
+void enter_name_layout(const std::uint32_t *in, std::uint32_t *out) noexcept;        // {x, y} -> 6 words
+void enter_name_cell(const std::uint32_t *in, std::uint32_t *out) noexcept;
+void enter_name_edit_panel(const std::uint32_t *in, std::uint32_t *out) noexcept;    // {slide, bottom} -> 3 words
+void enter_name_player_x(const std::uint32_t *in, std::uint32_t *out) noexcept;      // FSIN
 } // namespace sgn::retail::portable_x87

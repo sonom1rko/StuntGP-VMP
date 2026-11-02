@@ -21,7 +21,7 @@ struct SourceMusicBufferSizeFields
     std::uint32_t shift;
 };
 static_assert(std::is_standard_layout_v<SourceMusicBufferSizeFields>);
-#if defined(_M_X64)
+#if defined(_M_X64) || !defined(_WIN32) // NEW, porting macOS/Linux: the C++ form keeps the same layout
 static_assert(offsetof(SourceMusicBufferSizeFields, shift) == 56);
 static_assert(offsetof(SourceMusicBufferSizeFields, threshold) == 48);
 extern "C" std::uint32_t source_music_buffer_size_x64(SourceMusicBufferSizeFields *) noexcept;

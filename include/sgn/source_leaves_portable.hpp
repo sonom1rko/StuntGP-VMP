@@ -1,5 +1,6 @@
 #pragma once
 #include "sgn/detail/source_trail_arguments.hpp"
+#include "sgn/source_music_buffer_size.hpp"
 #include <cstdint>
 
 // NEW, porting macOS/Linux (Fase 2): C++ forms of small single-purpose leaves outside the menu,
@@ -7,7 +8,8 @@
 //   source_model_strength_x64.asm, source_core_race_demo_x64.asm, source_vehicle_bootstrap_x64.asm,
 //   source_native_crt_fpu_x64.asm, source_scene_uv_x64.asm, source_trail_packet_writer_x64.asm,
 //   source_race_config_x64.asm, source_race_view_stage_x64.asm, source_level_settings_x64.asm,
-//   source_replay_normalize_x64.asm
+//   source_replay_normalize_x64.asm, source_scene_lights_x64.asm, source_music_buffer_size_x64.asm,
+//   source_world_submission_x64.asm
 //                                         -> src/<same name>_portable.cpp
 // Numeric premise and NaN policy: include/sgn/source_sprite_packet_portable.hpp.
 namespace sgn::retail::portable_x87
@@ -31,4 +33,13 @@ void impact_scale_41606d(const std::int32_t *lifetime, const float *factor, floa
 std::uint32_t level_ground_42ccec(std::uint32_t input, std::uint32_t scale_bits, float *out) noexcept;
 std::uint32_t level_rolling_42cecc(std::uint32_t input, std::uint32_t scale_bits, std::uint32_t *out) noexcept;
 void replay_normalize_43b470(std::uint8_t *vector) noexcept; // three signed bytes, rewritten
+void light_record_42d756(void *record) noexcept;
+void light_ambient_42d7e0(void *record) noexcept;
+void submit_sky_4333e9(void *out, const void *attribute, const void *vertex, const void *uv) noexcept;
+void submit_opaque_4335e8(void *out, const void *attribute, const void *vertex, const void *uv) noexcept;
+void submit_specular_4337fc(void *out, const void *attribute, const void *vertex, const void *uv) noexcept;
+void submit_multi_433dd3(void *out, const void *attribute, const void *vertex) noexcept;
+void submit_alpha_433b07(void *out, const void *attribute, const void *vertex, const void *uv, std::uint32_t mode,
+                         std::uint32_t header_alpha) noexcept;
+std::uint32_t music_buffer_size(SourceMusicBufferSizeFields *fields) noexcept; // 1 when the buffer suffices
 } // namespace sgn::retail::portable_x87
