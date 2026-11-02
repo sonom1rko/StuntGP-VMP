@@ -56,7 +56,8 @@ sgn_x87_portable(source_vehicle_draw_presentation)
 sgn_x87_portable(source_menu_option_fild)
 sgn_x87_portable(source_catalog_draw)
 foreach(name source_camera_store source_gameplay_scale source_application_clock source_arcade_score source_select_team
-             source_unlock_draw source_campaign_score)
+             source_unlock_draw source_campaign_score source_model_strength source_core_race_demo
+             source_vehicle_bootstrap source_native_crt_fpu source_scene_uv source_trail_packet_writer)
   sgn_x87_portable(${name})
 endforeach()
 

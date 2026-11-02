@@ -910,6 +910,20 @@ class AsmProcedure
             else
                 st(s, i, 0) = op == "fsin" ? s.transcendentals->sine(x) : s.transcendentals->cosine(x);
         }
+        else if (op == "fprem")
+        {
+            // Exact truncated remainder of ST(0) by ST(1), completed in one step (C2 = 0). The low
+            // quotient bits Q2/Q1/Q0 go to C0/C3/C1: fmod by 8*|d| is exact, the division by |d| of
+            // that remainder (< 8) is truncated.
+            const double x = st(s, i, 0), d = st(s, i, 1);
+            if (!std::isfinite(x) || !std::isfinite(d) || d == 0.0)
+                fail(i, "FPREM outside finite operands is not modelled");
+            const auto q = static_cast<unsigned>(std::trunc(std::fabs(std::fmod(x, 8.0 * std::fabs(d))) / std::fabs(d))) & 7u;
+            st(s, i, 0) = std::fmod(x, d);
+            s.c2 = false, s.c0 = q >> 2 & 1u, s.c3 = q >> 1 & 1u, s.c1 = q & 1u, s.c1_known = true;
+        }
+        else if (op == "fnclex")
+            s.sticky = 0, s.sticky_known = true;
         else if (op == "fisub" || op == "fisubr" || op == "fiadd" || op == "fimul" || op == "fidiv" || op == "fidivr")
         {
             require_arithmetic_control(s, i);
