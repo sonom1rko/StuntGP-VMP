@@ -385,8 +385,7 @@ class AsmProcedure
                      {"tbyte ptr", 10}, {"qword ptr", 8}, {"dword ptr", 4}, {"word ptr", 2}, {"byte ptr", 1}})
                 if (t.starts_with(prefix))
                     o.width = width;
-            if (!o.width)
-                throw std::runtime_error("line " + std::to_string(line) + ": unsized memory operand");
+            // Unsized (e.g. FNSTENV [RSP]): width 0, rejected by any instruction that needs a size.
             const auto inside = std::string(trim(std::string_view(t).substr(bracket + 1, t.find(']') - bracket - 1)));
             const auto plus = inside.find('+');
             const auto base = std::string(trim(std::string_view(inside).substr(0, plus)));
@@ -457,6 +456,8 @@ class AsmProcedure
             return (s.gpr[o.reg] >> o.shift) & mask(o.width);
         case Kind::imm: return static_cast<std::uint64_t>(o.value);
         case Kind::mem: {
+            if (o.width == 0)
+                fail(i, "unsized memory operand");
             std::uint64_t v = 0;
             std::memcpy(&v, address(s, i, o), o.width); // little-endian host
             return v;
@@ -475,7 +476,7 @@ class AsmProcedure
             const auto m = mask(o.width) << o.shift;
             r = o.width >= 4 ? v & mask(o.width) : (r & ~m) | ((v << o.shift) & m);
         }
-        else if (o.kind == Kind::mem)
+        else if (o.kind == Kind::mem && o.width != 0)
             std::memcpy(address(s, i, o), &v, o.width);
         else
             fail(i, "unsupported integer destination");
@@ -489,8 +490,8 @@ class AsmProcedure
     }
     static double load(const State &s, const Instruction &i, const Operand &m)
     {
-        if (m.kind != Kind::mem)
-            fail(i, "x87 memory operand expected");
+        if (m.kind != Kind::mem || m.width == 0)
+            fail(i, "sized x87 memory operand expected");
         if (m.width == 4)
         {
             float v;
@@ -777,9 +778,11 @@ class AsmProcedure
             std::memcpy(&cw, env, 2);
             std::memcpy(&sw, env + 4, 2);
             std::memcpy(&tw, env + 8, 2);
-            if (((sw >> 11) & 7) != ((8 - s.depth) & 7))
+            if (tw == 0xffff && ((sw >> 11) & 7) == 0)
+                s.depth = 0; // an empty environment: whatever was on the stack is discarded
+            else if (((sw >> 11) & 7) != ((8 - s.depth) & 7))
                 fail(i, "FLDENV changes TOP: not modelled");
-            if ((tw & 0xffff) != tag_word(s))
+            else if ((tw & 0xffff) != tag_word(s))
                 fail(i, "FLDENV tag word differs from the modelled stack");
             s.control = cw;
             s.sticky = static_cast<std::uint8_t>(sw & 0xff);

@@ -59,6 +59,10 @@ if(NOT SGN_SOURCE_X64_ASM)
   target_include_directories(core_math PRIVATE third_party/core-math/binary64/pow)
   target_compile_options(core_math PRIVATE -ffp-contract=off -W -Wall) # upstream warning set
   target_link_libraries(core_math PUBLIC m)
+  # 462BB0 POW: its x87 core is replaced by cr_pow, so this translation exists only here
+  # (the Windows MSVC build keeps the assembly and does not build CORE-MATH).
+  sgn_x87_portable(source_scene_crt_power)
+  target_link_libraries(source_scene_crt_power_portable PUBLIC core_math)
   if(BUILD_TESTING)
     add_executable(core_math_tests tests/core_math_tests.cpp)
     target_link_libraries(core_math_tests PRIVATE project_options core_math)
