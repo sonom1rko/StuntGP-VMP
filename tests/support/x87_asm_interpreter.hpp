@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+#include "sgn/detail/x87_binary64.hpp"
+
 // NEW test oracle (porting macOS/Linux, Fase 2). Runs one PROC of a MASM x64
 // source file literally, instruction by instruction, on host memory, so a C++
 // translation is compared with the assembly text that Windows executes rather
@@ -27,6 +29,11 @@
 //    fails otherwise; FISTP honours the RC field (the source sets chop around it).
 //  - FCOM/FCOMP set C3/C2/C0 (>: 000, <: 001, =: 100, unordered: 111); FNSTSW
 //    copies them with TOP into AX. FLD leaves C0/C2/C3 unchanged, as hardware does.
+//  - Status word: exception flags as loaded by FLDENV/FNINIT, C1 (0 after FLD, FXCH,
+//    FCOM, FCHS; "rounded up" after a store). After arithmetic or an inexact store the
+//    flags are not modelled and FNSTSW/FNSTENV fail. TBYTE/QWORD operands must hold
+//    binary64 values; FNSTENV/FLDENV use the 28-byte layout (CW +0, SW +4, TW +8).
+//  - Transcendental instructions fail on purpose (decision A, docs/PORTING-STATUS.md).
 //  - Integer instructions on 64/32/16/8-bit registers (AH included), with ZF and
 //    CF (CMP/SUB/ADD set it, TEST/AND/OR/XOR clear it, INC/DEC keep it; shifts
 //    leave it unmodelled and a jump that then reads it fails).
@@ -44,7 +51,7 @@ class AsmProcedure
         if (!in)
             throw std::runtime_error("cannot open " + file.string());
         AsmProcedure result;
-        result.data_ = std::make_shared<std::map<std::string, std::uint32_t>>();
+        result.data_ = std::make_shared<std::map<std::string, std::vector<std::uint8_t>>>();
         // Pass 1: comment-free lines; MACRO p1,p2 ... ENDM definitions are set aside.
         struct Macro
         {
@@ -115,11 +122,14 @@ class AsmProcedure
                 in_const = false;
                 continue;
             }
-            if (in_const && second == "dword")
+            if (in_const && (second == "dword" || second == "qword"))
             {
                 const auto value = trim(std::string_view(text).substr(text.find_first_of(" \t")));
-                (*result.data_)[word] =
-                    static_cast<std::uint32_t>(number_value(trim(value.substr(value.find_first_of(" \t"))), number));
+                const auto number_bits =
+                    static_cast<std::uint64_t>(number_value(trim(value.substr(value.find_first_of(" \t"))), number));
+                std::vector<std::uint8_t> bytes(second == "dword" ? 4 : 8);
+                std::memcpy(bytes.data(), &number_bits, bytes.size()); // little-endian host
+                (*result.data_)[word] = std::move(bytes);
                 continue;
             }
             if (!inside)
@@ -211,12 +221,15 @@ class AsmProcedure
         unsigned depth = 0;
         std::uint16_t control = 0x027f; // Windows x64 / 429510: PC53, RC nearest, all masked
         bool c0 = false, c2 = false, c3 = false, zf = false, cf = false, cf_known = false;
-        const std::map<std::string, std::uint32_t> *data = nullptr;
+        const std::map<std::string, std::vector<std::uint8_t>> *data = nullptr;
+        std::uint8_t sticky = 0; // status word bits 0..7 (exception flags, SF, ES)
+        bool c1 = false, c1_known = true, sticky_known = true;
+        bool al_unknown = false; // AL holds exception flags that are not modelled
         alignas(16) std::array<std::uint8_t, 1024> frame{};
     };
     std::vector<Instruction> code_;
     std::map<std::string, std::size_t> labels_;
-    std::shared_ptr<std::map<std::string, std::uint32_t>> data_;
+    std::shared_ptr<std::map<std::string, std::vector<std::uint8_t>>> data_;
 
     void add(const std::string &text, unsigned line)
     {
@@ -369,7 +382,7 @@ class AsmProcedure
         {
             o.kind = Kind::mem;
             for (const auto &[prefix, width] : std::initializer_list<std::pair<std::string_view, unsigned>>{
-                     {"qword ptr", 8}, {"dword ptr", 4}, {"word ptr", 2}, {"byte ptr", 1}})
+                     {"tbyte ptr", 10}, {"qword ptr", 8}, {"dword ptr", 4}, {"word ptr", 2}, {"byte ptr", 1}})
                 if (t.starts_with(prefix))
                     o.width = width;
             if (!o.width)
@@ -424,7 +437,9 @@ class AsmProcedure
                 fail(i, "unknown data label " + m.label);
             if (m.value)
                 fail(i, "offset from a data label");
-            return reinterpret_cast<std::uint8_t *>(const_cast<std::uint32_t *>(&found->second));
+            if (found->second.size() < m.width)
+                fail(i, "data label narrower than the operand");
+            return const_cast<std::uint8_t *>(found->second.data());
         }
         return reinterpret_cast<std::uint8_t *>(s.gpr[m.reg] + static_cast<std::uint64_t>(m.value));
     }
@@ -436,7 +451,10 @@ class AsmProcedure
     {
         switch (o.kind)
         {
-        case Kind::gpr: return (s.gpr[o.reg] >> o.shift) & mask(o.width);
+        case Kind::gpr:
+            if (o.reg == 0 && o.shift == 0 && s.al_unknown)
+                fail(i, "AL read while it holds exception flags that are not modelled");
+            return (s.gpr[o.reg] >> o.shift) & mask(o.width);
         case Kind::imm: return static_cast<std::uint64_t>(o.value);
         case Kind::mem: {
             std::uint64_t v = 0;
@@ -451,6 +469,8 @@ class AsmProcedure
     {
         if (o.kind == Kind::gpr)
         {
+            if (o.reg == 0 && o.shift == 0)
+                s.al_unknown = false;
             auto &r = s.gpr[o.reg];
             const auto m = mask(o.width) << o.shift;
             r = o.width >= 4 ? v & mask(o.width) : (r & ~m) | ((v << o.shift) & m);
@@ -469,11 +489,47 @@ class AsmProcedure
     }
     static double load(const State &s, const Instruction &i, const Operand &m)
     {
-        if (m.kind != Kind::mem || m.width != 4)
-            fail(i, "x87 memory operand must be DWORD");
-        float v;
-        std::memcpy(&v, address(s, i, m), 4);
+        if (m.kind != Kind::mem)
+            fail(i, "x87 memory operand expected");
+        if (m.width == 4)
+        {
+            float v;
+            std::memcpy(&v, address(s, i, m), 4);
+            return v;
+        }
+        if (m.width == 8)
+        {
+            double v;
+            std::memcpy(&v, address(s, i, m), 8);
+            return v;
+        }
+        double v;
+        if (m.width != 10 || !retail::portable_x87::load_f80_exact(address(s, i, m), 0, v))
+            fail(i, "80-bit value outside the binary64 model");
         return v;
+    }
+    // FST(P) to memory with the current rounding (nearest); C1 = rounded up; inexact makes the
+    // exception flags unknown (they are not modelled).
+    static void store(State &s, const Instruction &i, const Operand &m, double v)
+    {
+        require_arithmetic_control(s, i);
+        bool inexact = false, up = false;
+        if (m.width == 4)
+        {
+            const auto r = static_cast<float>(v);
+            inexact = !std::isnan(v) && double(r) != v;
+            up = inexact && std::fabs(double(r)) > std::fabs(v);
+            std::memcpy(address(s, i, m), &r, 4);
+        }
+        else if (m.width == 8)
+            std::memcpy(address(s, i, m), &v, 8);
+        else if (m.width == 10)
+            retail::portable_x87::store_f80(address(s, i, m), 0, v);
+        else
+            fail(i, "unsupported FST(P) width");
+        s.c1 = up, s.c1_known = true;
+        if (inexact)
+            s.sticky_known = false;
     }
     static double &st(State &s, const Instruction &i, unsigned k)
     {
@@ -486,12 +542,35 @@ class AsmProcedure
         if (s.depth == 8)
             fail(i, "x87 stack overflow");
         s.st[s.depth++] = v;
+        s.c1 = false, s.c1_known = true;
     }
     static void pop(State &s, const Instruction &i)
     {
         if (s.depth == 0)
             fail(i, "x87 stack underflow");
         --s.depth;
+    }
+    // Status word. C1 must be known; unknown exception flags are allowed only when AX
+    // receives them with every exception masked (then B/ES is 0 and only AL is unknown).
+    static std::uint16_t status_word(State &s, const Instruction &i, bool to_ax)
+    {
+        if (!s.c1_known)
+            fail(i, "status word read while C1 is not modelled");
+        if (!s.sticky_known && !(to_ax && (s.control & 0x3f) == 0x3f))
+            fail(i, "status word read after an operation whose exception flags are not modelled");
+        const unsigned flags = s.sticky_known ? s.sticky : 0;
+        const unsigned top = (8 - s.depth) & 7;
+        return static_cast<std::uint16_t>(flags | unsigned{s.c0} << 8 | unsigned{s.c1} << 9 | unsigned{s.c2} << 10 |
+                                          top << 11 | unsigned{s.c3} << 14 | (flags & 0x80u) << 8);
+    }
+    // 00 (valid) for occupied physical registers, 11 (empty) otherwise.
+    static std::uint16_t tag_word(const State &s)
+    {
+        const unsigned top = (8 - s.depth) & 7;
+        std::uint16_t tw = 0xffff;
+        for (unsigned k = 0; k < s.depth; ++k)
+            tw = static_cast<std::uint16_t>(tw & ~(3u << (2 * ((top + k) & 7))));
+        return tw;
     }
     static void require_arithmetic_control(const State &s, const Instruction &i)
     {
@@ -502,6 +581,7 @@ class AsmProcedure
     template <class Op> static void arith(State &s, const Instruction &i, bool pop_after, Op op)
     {
         require_arithmetic_control(s, i);
+        s.c1_known = false, s.sticky_known = false; // rounding (C1) and exception flags are not modelled
         if (i.a.kind == Kind::mem && i.b.kind == Kind::none && !pop_after)
             st(s, i, 0) = op(st(s, i, 0), load(s, i, i.a));
         else if (i.a.kind == Kind::st && i.b.kind == Kind::st && (i.a.reg == 0 || i.b.reg == 0))
@@ -518,6 +598,7 @@ class AsmProcedure
     }
     static void compare(State &s, double a, double b)
     {
+        s.c1 = false, s.c1_known = true;
         s.c3 = s.c2 = s.c0 = false;
         if (std::isnan(a) || std::isnan(b))
             s.c3 = s.c2 = s.c0 = true;
@@ -586,7 +667,10 @@ class AsmProcedure
                  op == "shl" || op == "test" || op == "cmp")
         {
             const auto width = width_of(i);
-            const auto a = read_int(s, i, i.a), b = read_int(s, i, i.b);
+            // XOR r,r / SUB r,r: zeroing idiom, the old value is not read.
+            const bool zeroing = (op == "xor" || op == "sub") && i.a.kind == Kind::gpr && i.b.kind == Kind::gpr &&
+                                 i.a.reg == i.b.reg && i.a.width == i.b.width && i.a.shift == i.b.shift;
+            const auto a = zeroing ? 0 : read_int(s, i, i.a), b = zeroing ? 0 : read_int(s, i, i.b);
             std::uint64_t r = 0;
             if (op == "add") r = a + b;
             else if (op == "sub" || op == "cmp") r = a - b;
@@ -627,13 +711,9 @@ class AsmProcedure
         else if (op == "fst" || op == "fstp")
         {
             if (i.a.kind == Kind::st)
-                st(s, i, i.a.reg) = st(s, i, 0);
-            else if (i.a.kind == Kind::mem && i.a.width == 4)
-            {
-                require_arithmetic_control(s, i);
-                const auto v = static_cast<float>(st(s, i, 0));
-                std::memcpy(address(s, i, i.a), &v, 4);
-            }
+                st(s, i, i.a.reg) = st(s, i, 0), s.c1 = false, s.c1_known = true;
+            else if (i.a.kind == Kind::mem)
+                store(s, i, i.a, st(s, i, 0));
             else
                 fail(i, "unsupported FST(P) destination");
             if (op == "fstp")
@@ -644,15 +724,70 @@ class AsmProcedure
             if (i.a.kind != Kind::mem || i.a.width != 8)
                 fail(i, "FISTP must store a QWORD");
             const auto v = integer(s, st(s, i, 0));
+            if (double(v) != st(s, i, 0))
+                s.sticky_known = false, s.c1_known = false; // inexact or invalid: flags not modelled
             std::memcpy(address(s, i, i.a), &v, 8);
             pop(s, i);
         }
         else if (op == "fxch")
-            std::swap(st(s, i, 0), st(s, i, i.a.kind == Kind::st ? i.a.reg : 1));
+            std::swap(st(s, i, 0), st(s, i, i.a.kind == Kind::st ? i.a.reg : 1)), s.c1 = false, s.c1_known = true;
         else if (op == "fchs")
-            st(s, i, 0) = -st(s, i, 0);
+            st(s, i, 0) = -st(s, i, 0), s.c1 = false, s.c1_known = true;
         else if (op == "fabs")
-            st(s, i, 0) = std::fabs(st(s, i, 0));
+            st(s, i, 0) = std::fabs(st(s, i, 0)), s.c1 = false, s.c1_known = true;
+        else if (op == "fild")
+        {
+            if (i.a.kind != Kind::mem || (i.a.width != 4 && i.a.width != 8))
+                fail(i, "FILD needs a DWORD or QWORD");
+            const auto raw = read_int(s, i, i.a);
+            const auto value = i.a.width == 4 ? double(static_cast<std::int32_t>(raw)) : double(static_cast<std::int64_t>(raw));
+            if (i.a.width == 8 && static_cast<std::int64_t>(value) != static_cast<std::int64_t>(raw))
+                fail(i, "FILD QWORD outside the binary64 model");
+            push(s, i, value);
+        }
+        else if (op == "fld1")
+            push(s, i, 1.0);
+        else if (op == "fninit")
+        {
+            s.depth = 0;
+            s.control = 0x037f;
+            s.sticky = 0;
+            s.c0 = s.c1 = s.c2 = s.c3 = false;
+            s.c1_known = s.sticky_known = true;
+        }
+        else if (op == "fnstenv" || op == "fstenv")
+        {
+            if (i.a.kind != Kind::mem)
+                fail(i, "FNSTENV needs memory");
+            std::array<std::uint8_t, 28> env{};
+            const auto sw = status_word(s, i, false);
+            const auto tw = tag_word(s);
+            std::memcpy(env.data(), &s.control, 2);
+            std::memcpy(env.data() + 4, &sw, 2);
+            std::memcpy(env.data() + 8, &tw, 2);
+            std::memcpy(address(s, i, i.a), env.data(), env.size());
+            s.control |= 0x3f; // FNSTENV masks all exceptions afterwards
+        }
+        else if (op == "fldenv")
+        {
+            if (i.a.kind != Kind::mem)
+                fail(i, "FLDENV needs memory");
+            std::uint16_t cw, sw, tw;
+            const auto *env = address(s, i, i.a);
+            std::memcpy(&cw, env, 2);
+            std::memcpy(&sw, env + 4, 2);
+            std::memcpy(&tw, env + 8, 2);
+            if (((sw >> 11) & 7) != ((8 - s.depth) & 7))
+                fail(i, "FLDENV changes TOP: not modelled");
+            if ((tw & 0xffff) != tag_word(s))
+                fail(i, "FLDENV tag word differs from the modelled stack");
+            s.control = cw;
+            s.sticky = static_cast<std::uint8_t>(sw & 0xff);
+            s.c0 = sw >> 8 & 1, s.c1 = sw >> 9 & 1, s.c2 = sw >> 10 & 1, s.c3 = sw >> 14 & 1;
+            s.c1_known = s.sticky_known = true;
+        }
+        else if (op == "fyl2x" || op == "f2xm1" || op == "fscale" || op == "frndint" || op == "fsin" || op == "fcos")
+            fail(i, "transcendental x87 instruction: not modelled (decision A)");
         else if (op == "fmul" || op == "fmulp")
             arith(s, i, op == "fmulp", [](double x, double y) { return x * y; });
         else if (op == "fadd" || op == "faddp")
@@ -666,6 +801,7 @@ class AsmProcedure
         else if (op == "fsqrt")
         {
             require_arithmetic_control(s, i);
+            s.c1_known = false, s.sticky_known = false;
             st(s, i, 0) = std::sqrt(st(s, i, 0)); // correctly rounded, as FSQRT under PC53
         }
         else if (op == "fcom" || op == "fcomp")
@@ -676,11 +812,14 @@ class AsmProcedure
         }
         else if (op == "fnstsw" || op == "fstsw")
         {
-            if (i.a.kind != Kind::gpr || i.a.width != 2 || i.a.reg != 0)
-                fail(i, "status word only to AX");
-            const std::uint64_t top = (8 - s.depth) & 7;
-            write_int(s, i, i.a, (std::uint64_t{s.c3} << 14) | (top << 11) | (std::uint64_t{s.c2} << 10) |
-                                     (std::uint64_t{s.c0} << 8));
+            if ((i.a.kind != Kind::gpr || i.a.reg != 0) && i.a.kind != Kind::mem)
+                fail(i, "status word only to AX or memory");
+            if (i.a.width != 2)
+                fail(i, "status word is a WORD");
+            const bool to_ax = i.a.kind == Kind::gpr;
+            const auto sw = status_word(s, i, to_ax);
+            write_int(s, i, i.a, sw);
+            s.al_unknown = to_ax && !s.sticky_known;
         }
         else if (op == "fnstcw" || op == "fstcw")
             write_int(s, i, i.a, s.control);
