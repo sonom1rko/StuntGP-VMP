@@ -1,6 +1,6 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 1 completata** (passi 1.1–1.7). Il link degli eseguibili che usano `race_session` aspetta il primo file assembly della Fase 2.
+Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**: 1 file assembly su 51 portato (`source_sprite_packet_x64.asm`). Fase 1 completata (passi 1.1–1.7).
 Branch: `port/macos-linux`. Commit di base `297d321` (sorgenti originali), baseline Fase 0 in `ab4fcd5`.
 
 ## Come riprodurre
@@ -84,9 +84,102 @@ Tabella dei tipi (motivo del passo 1.1):
   Le attese sono i risultati dell'API Win32, quindi **lo stesso test controlla Windows** (vedi in fondo).
 - Nel test `persistence_host_tests`, su POSIX la cartella temporanea è quella canonica. Su macOS `TMPDIR` sta sotto il symlink di sistema `/var → /private/var`, che la politica rifiuta giustamente come antenato.
 
+## Fase 2: assembly → C++ portabile
+
+### Metodo (fissato con il primo file)
+
+1. **Un solo interruttore**, `SGN_SOURCE_X64_ASM` (`cmake/source_x87_portable.cmake`). È `ON` solo con MSVC x64 su Windows: lì si usa l'assembly e il target resta identico. Altrove si usa la traduzione C++, che esporta gli stessi simboli `extern "C"`. L'assembly non viene cancellato.
+2. **Traduzione 1:1.** Si usano gli stessi offset di byte (letture via `memcpy`), lo stesso ordine delle operazioni e degli arrotondamenti, le stesse scritture. Ogni riga commenta l'istruzione x87 che riproduce, e le scritture assenti (es. la W non scritta) restano assenti.
+3. **Premessa numerica, verificata nel sorgente.** L'unico scrittore del control word in gioco è `429510` (`_controlfp(_PC_53)` + `_RC_NEAR`), che coincide con il default dei thread Windows x64; l'altro è il ripristino in `source_viewport_win64`. Con la precisione a 53 bit:
+   - ogni `fadd`/`fsub`/`fmul`/`fdiv`/`fsqrt` su operandi `float` arrotonda come l'operazione binary64 IEEE;
+   - `fstp DWORD` arrotonda come la conversione a binary32.
+
+   Quindi un `double` C++ con `-ffp-contract=off` è **bit-esatto per ogni risultato non NaN**: non serve un `float80` software per questi file.
+4. **NaN.** Un NaN *generato* (es. `inf*0`) è NaN su tutte le piattaforme, ma il segno e il payload dipendono dall'host: l'indefinito x87 è `0xFFC00000`, il NaN di default AArch64 è `0x7FC00000`. Il test conta questi casi a parte (vedi decisione B sotto).
+5. **Test differenziale per ogni file.** L'oracolo `tests/support/x87_asm_interpreter.hpp` esegue **il testo `.asm` reale**, istruzione per istruzione, sulla memoria vera. Il confronto quindi non è con una seconda lettura dell'assembly. Un'istruzione non implementata ferma il test. Su Windows x64 lo stesso test confronta anche con l'assembly eseguito davvero.
+6. **Il test va a sua volta verificato con mutazioni.** Con input casuali una somma riassociata *non* viene rilevata: dopo l'arrotondamento a binary32 la differenza appare circa una volta su 2²⁹. Per questo c'è una famiglia di input "a cancellazione" (mantisse 1/1,5, esponenti a 60 bit di distanza), che rende visibile l'ordine delle somme.
+
+### File portati
+
+| # | File | Commit | Funzioni | Verifica |
+|---|---|---|---|---|
+| 2.1 | `source_sprite_packet_x64.asm` (114 righe) | `cb0ce99` | `43462F` (prodotto vettoriale), `4346CD..4347B4` (vertice sprite) | 500.000 confronti bit a bit con l'interprete, identici su macOS arm64, Linux arm64 e x86-64; 79.716 casi NaN contati a parte. Le mutazioni (5 riassociazioni, operandi invertiti, arrotondamento mancante o in più, offset sbagliato) vengono tutte rilevate. **Da eseguire su Windows** per il confronto con l'assembly reale. |
+
+Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64).
+
+### Decisioni aperte per i prossimi file
+
+- **A. Istruzioni trascendenti** (`fsin`, `fcos`, `fyl2x`, `f2xm1`). Non sono arrotondate correttamente, ignorano il controllo di precisione (danno sempre 64 bit) e il risultato dipende dalla microcodifica della CPU. Nessuna `std::sin` le riproduce bit per bit. Le usano 7 file di menu (`menu_widget_y`, `title_y`, `language_draw`, `records_draw`, `bmp_splash`, `selection_draw`, `enter_name`) e `source_scene_crt_power` (potenza, nella scena di gara). Le opzioni:
+  1. un'emulazione software del comportamento x87 Intel, che sarebbe una dipendenza esterna (es. il codice FPU di Bochs, licenza da verificare);
+  2. un risultato arrotondato correttamente (dipendenza da valutare, es. CORE-MATH), documentando che può differire dall'x87 nell'ultimo bit a 80 bit. Dopo l'arrotondamento a `float` succede molto raramente.
+- **B. NaN generati.** Restano NaN (scelta attuale, documentata) oppure si emula il NaN indefinito x87 (`0xFFC00000`) su arm64, al prezzo di un controllo dopo ogni operazione.
+
+### Inventario dei 51 file (ordinati per dimensione)
+
+"x87 oltre +,-,*" elenca le istruzioni che l'interprete di test non supporta ancora. In particolare:
+- `fild`, `fistp` + `fldcw`, i confronti e `fsqrt`/`fdiv` sono deterministici e si estendono facilmente;
+- le trascendenti sono il punto A.
+
+| righe | file | PROC | istruzioni | x87 oltre +,-,* | salti/confronti | dove |
+|---|---|---|---|---|---|---|
+| 12 | `source_camera_store_x64.asm` | 1 | 3 | — | no | main_menu_runtime_children.cmake |
+| 12 | `source_menu_option_fild_x64.asm` | 1 | 5 | fild | no | main_menu_integration.cmake |
+| 13 | `source_model_strength_x64.asm` | 1 | 5 | — | no | models_combined.cmake |
+| 17 | `source_catalog_draw_x64.asm` | 1 | 6 | fild, fsubr | no | main_menu_runtime_children.cmake |
+| 17 | `source_gameplay_scale_x64.asm` | 1 | 4 | — | no | main_menu_runtime_children.cmake |
+| 18 | `source_menu_widget_y_x64.asm` | 1 | 8 | fsin, fsubr | no | main_menu_integration.cmake |
+| 19 | `source_application_clock_x64.asm` | 1 | 9 | fild | no | main_application_integration.cmake |
+| 22 | `source_title_y_x64.asm` | 1 | 10 | fsin, fsubr | no | main_menu_integration.cmake |
+| 28 | `source_arcade_score_x64.asm` | 1 | 15 | fistp, fldcw, fstcw | no | main_menu_runtime_children.cmake |
+| 29 | `source_core_race_demo_x64.asm` | 1 | 13 | fcomp, fnstsw | sì | source_core_race_draw_remaining.cmake |
+| 29 | `source_language_draw_x64.asm` | 1 | 14 | fcos, fild, fsin | no | main_menu_runtime_children.cmake |
+| 31 | `source_select_team_x64.asm` | 3 | 13 | fild, fsubr | no | main_menu_runtime_children.cmake |
+| 32 | `source_vehicle_bootstrap_x64.asm` | 3 | 17 | fchs, fcom, fnstsw | sì | main_audio_integration.cmake |
+| 37 | `source_records_draw_x64.asm` | 2 | 19 | fild, fsin, fsubr | sì | main_menu_runtime_children.cmake |
+| 40 | `source_native_crt_fpu_x64.asm` | 2 | 24 | fcomp, fdiv, fldcw, fnstcw, fnstsw, fsubr | sì | main_menu_runtime_children.cmake |
+| 42 | `source_bmp_splash_x64.asm` | 2 | 25 | fild, fistp, fldcw, fsin, fstcw, fsubr | no | main_menu_runtime_children.cmake |
+| 47 | `source_unlock_draw_x64.asm` | 2 | 24 | fild | no | main_menu_runtime_children.cmake |
+| 49 | `source_campaign_score_x64.asm` | 4 | 26 | fild, fsubr | no | main_menu_runtime_children.cmake |
+| 52 | `source_scene_uv_x64.asm` | 1 | 32 | fchs, fcom, fcomp, fnstsw, fprem, fstsw | sì | main_menu_runtime_children.cmake |
+| 53 | `source_trail_packet_writer_x64.asm` | 1 | 45 | — | no | source_race_view_stage.cmake |
+| 54 | `source_selection_draw_x64.asm` | 2 | 35 | fsin, fsubr | sì | main_menu_runtime_children.cmake |
+| 69 | `source_race_config_x64.asm` | 2 | 45 | fcom, fcomp, fild, fnstsw | sì | main_audio_integration.cmake |
+| 72 | `source_menu_fill_x64.asm` | 2 | 52 | fcomp, fild, fistp, fldcw, fnstsw, fstcw | sì | main_menu_integration.cmake |
+| 73 | `source_race_view_stage_x64.asm` | 3 | 48 | fcomp, fild, fistp, fldcw, fnstcw, fnstsw | sì | source_race_view_stage.cmake |
+| 75 | `source_level_settings_x64.asm` | 2 | 49 | fild, fistp, fldcw, fstcw | sì | source_level_settings.cmake |
+| 75 | `source_replay_normalize_x64.asm` | 1 | 61 | fdivr, fild, fistp, fldcw, fsqrt, fstcw | no | main_menu_runtime_children.cmake |
+| 87 | `source_scene_lights_x64.asm` | 2 | 61 | fistp, fldcw, fstcw | sì | source_cold_scene_tail.cmake |
+| 91 | `source_music_buffer_size_x64.asm` | 1 | 74 | fdiv, fdivr, fild, fistp, fldcw, fstcw | sì | main_audio_integration.cmake |
+| 112 | `source_race_scene_small_children_x64.asm` | 7 | 74 | fcom, fdivr, fild, fistp, fldcw, fnstcw, fnstsw, fstcw | sì | source_race_scene_small_children.cmake |
+| 114 | `source_sprite_packet_x64.asm` | 2 | 98 | — | no | CMakeLists.txt, source_x87_portable.cmake |
+| 120 | `source_vehicle_draw_graph_x64.asm` | 2 | 91 | fcom, fcomp, fdiv, fnstsw | sì | CMakeLists.txt |
+| 132 | `source_world_submission_x64.asm` | 5 | 106 | — | sì | source_world_submission.cmake |
+| 139 | `source_enter_name_x64.asm` | 7 | 88 | fabs, fchs, fcomp, fcompp, fild, fistp, fldcw, fnstsw, fsin, fstcw, fsubr | sì | main_menu_runtime_children.cmake |
+| 142 | `source_modify_x64.asm` | 1 | 107 | fild, fsubr | sì | main_menu_runtime_children.cmake |
+| 143 | `source_part_vertices_x64.asm` | 2 | 125 | fchs | no | CMakeLists.txt, perf_world_r19.cmake |
+| 146 | `source_cold_vehicle_state_x64.asm` | 5 | 96 | fcom, fcomp, fild, fnstsw, fsqrt | sì | source_cold_vehicle_state.cmake |
+| 146 | `source_track_vertices_x64.asm` | 2 | 126 | fchs | no | perf_world_r19.cmake, source_reconstruction_prefix.cmake |
+| 171 | `source_numeric_x64.asm` | 3 | 120 | fistp, fldcw, fnstcw, fnstsw, fstcw | sì | source_numeric_win64.cmake |
+| 184 | `source_scene_crt_power_x64.asm` | 1 | 143 | f2xm1, fchs, fld1, fldcw, fnstsw, frndint, fscale, fstcw, fstsw, fsubr, fyl2x | sì | source_race_scene_small_children.cmake |
+| 192 | `source_race_ring_render_x64.asm` | 8 | 135 | fcomp, fild, fistp, fldcw, fnstcw, fnstsw | sì | source_race_ring_render.cmake |
+| 206 | `source_vehicle_strip_producer_x64.asm` | 6 | 150 | fcom, fcomp, fdivr, fnstsw, fsqrt | sì | CMakeLists.txt |
+| 227 | `source_texture_motion_x64.asm` | 3 | 107 | fcomp, fnstsw | sì | source_core_race_draw.cmake |
+| 236 | `source_vehicle_update_dispatch_x64.asm` | 6 | 174 | fabs, fcomp, fdivr, fistp, fldcw, fnstsw, fstcw | sì | CMakeLists.txt |
+| 255 | `source_impact_particle_update_x64.asm` | 7 | 195 | fabs, fcomp, fdivr, fild, fnstsw, fsqrt, fsubr | sì | CMakeLists.txt |
+| 350 | `source_race_hud_draw_x64.asm` | 12 | 247 | fcom, fcomp, fdiv, fild, fistp, fldcw, fnstcw, fnstsw, fsubr | sì | source_race_hud_draw.cmake |
+| 373 | `source_ring_x87_x64.asm` | 31 | 242 | fabs, fchs, fcom, fcomp, fdiv, fdivr, fistp, fldcw, fnstsw, fsqrt, fstcw | sì | source_race_ring_render.cmake |
+| 420 | `source_race_lifecycle_x64.asm` | 14 | 292 | fabs, fcom, fcomp, fcompp, fdiv, fdivr, fild, fistp, fldcw, fnstsw, fsqrt, fstcw, fsubr | sì | main_audio_integration.cmake |
+| 542 | `source_audio_region_x64.asm` | 1 | 274 | — | sì | CMakeLists.txt |
+| 579 | `source_world_lighting_x64.asm` | 11 | 470 | fabs, fchs, fcom, fcomp, fdivp, fistp, fldcw, fnstsw, fstcw | sì | CMakeLists.txt |
+| 634 | `source_vehicle_draw_presentation_x64.asm` | 13 | 555 | fchs, fcom, fcomp, fdivr, fild, fistp, fldcw, fnstsw, fsqrt, fstcw | sì | CMakeLists.txt |
+| 817 | `source_score_popup_update_x64.asm` | 4 | 423 | fcom, fcomp, fcompp, fdiv, fild, fistp, fldcw, fnstsw, fstcw, fsubr | sì | main_audio_integration.cmake |
+
+
+Ordine proposto: prima i file che sbloccano target portabili, cioè `source_part_vertices_x64.asm` e `source_world_lighting_x64.asm` per `source_world_frame_consumers` → `world_frame_producer_tests`; poi `race_session` (10 file) e via via i più piccoli. I file di menu e `source_scene_crt_power` vengono dopo la decisione A.
+
 ## Cause aperte
 
-### D. `race_session` fuori da Windows (fatto in 1.7; il link aspetta la Fase 2)
+### D. `race_session` fuori da Windows (fatto in 1.7, collegato in 2.1)
 
 `race_session` fuori da Windows comprende solo i sorgenti che i target portabili raggiungono:
 - il nucleo;
@@ -110,9 +203,9 @@ Sui 59 sorgenti, 54 compilano su Linux. I 5 esclusi sono D3D12, WinMM e x87.
 
 Anche `WindowInputOwner` (finestra Win32) e `make_installed_music_period_calls` (WinMM) rifiutano esplicitamente con un'eccezione. Il rifiuto del periodo avviene *prima* del binding, perché `begin`/`end` sono `noexcept`.
 
-**Verifica.** `platform_audio_null_contracts` (15 controlli) controlla il dispositivo e lo stadio `462146` su una vera `RaceSessionPlatform`. Il test non si collega ancora, perché `race_session` → `retail_lighting` richiede `sgn_source_sprite_vertex_4346cd` e `sgn_source_sprite_cross_43462f` da `src/source_sprite_packet_x64.asm`. L'ho comunque eseguito **fuori dal repository**, collegandolo a uno stub che fa `abort()` per quelle due funzioni: passa su macOS e su Linux GCC, quindi l'assembly non viene mai chiamato da questi percorsi. Lo stub non è stato aggiunto al progetto.
+**Verifica.** `platform_audio_null_contracts` (15 controlli) controlla il dispositivo e lo stadio `462146` su una vera `RaceSessionPlatform`. Dalla Fase 2.1 si collega e passa su arm64 e x86-64. Prima l'avevo verificato solo con uno stub fuori dal repository.
 
-Nello stesso modo restano in attesa dell'assembly: `vehicle_ai_automatic_tests`/`_oracle`, `contact_rail_oracle`, `contact_ai_stunts_oracle`, `vehicle_tick_routes_oracle` e `world_frame_producer_tests`.
+Dalla Fase 2.1 si collegano anche `vehicle_ai_automatic_tests`/`_oracle`, `contact_rail_oracle`, `contact_ai_stunts_oracle` e `vehicle_tick_routes_oracle`. Richiedono dati o corpus che qui mancano.
 
 ### F. Test rimasti indietro rispetto ai sorgenti (probabilmente rotti anche su Windows)
 
@@ -126,9 +219,9 @@ Nello stesso modo restano in attesa dell'assembly: `vehicle_ai_automatic_tests`/
 
 Le ultime tre le ho identificate compilando una copia del test con una stampa diagnostica. Il codice che decide è indipendente dalla piattaforma. Non le ho modificate (regola 2).
 
-### G. Assembly (Fase 2)
+### G. Assembly
 
-`src/source_sprite_packet_x64.asm` (114 righe, in `retail_lighting`) è ora l'unico bloccante di link per tutti gli eseguibili portabili rimasti, compresi quelli che usano `race_session`. È il primo file da portare nella Fase 2. Restano 50 altri `.asm`, tutti in target solo-Windows.
+Vedi "Fase 2" sopra. Fuori da Windows l'unico eseguibile portabile ancora bloccato al link è `world_frame_producer_tests` (`source_world_frame_consumers`: `source_part_vertices_x64.asm`, `source_world_lighting_x64.asm`).
 
 ### Warning (in ordine, nessuno blocca)
 
@@ -174,6 +267,7 @@ cmake --build <build-windows> && ctest --test-dir <build-windows> --output-on-fa
 ```
 
 - `persistence_source_transport_contracts` (nuovo): deve passare, perché conferma che i codici attesi (3, 183, 18) sono quelli dell'API Win32 reale.
+- `source_sprite_packet_portable_contracts` (nuovo): deve passare e stampare `"native_asm_compared":true`, che è il confronto bit a bit della traduzione C++ con l'assembly eseguito davvero dall'FPU x87. Stampa anche quanti casi NaN hanno payload diversi (decisione B).
 - `persistence_host_contracts`: deve continuare a passare (il test ora usa helper per la preparazione).
 - `contact_solver_oracle` e `vehicle_presentation_frame_tests` non dovrebbero compilare nemmeno con MSVC; `retail_frontend_initialization_contracts`, `retail_frontend_navigation_initialization_contracts` e `source_boot_config_receiving` dovrebbero fallire anche lì.
 - Il gioco `StuntGP_NEW` deve compilare e partire come prima.
