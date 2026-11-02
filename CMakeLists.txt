@@ -945,3 +945,6 @@ foreach(sgn_test scene_resources_tests source_resource_registry_scene_regression
     target_link_libraries(${sgn_test} PRIVATE source_world_span)
   endif()
 endforeach()
+
+# Porting macOS/Linux: tests that need data/retail or evidence/ are reported as disabled when those are absent.
+include(cmake/missing_data_tests.cmake)
