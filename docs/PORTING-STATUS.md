@@ -1,6 +1,6 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 2: tutti i 51 file assembly hanno una forma C++ verificata**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (376 artefatti su 378).
+Ultimo aggiornamento: 2 novembre 2026, **Fase 2: tutti i 51 file assembly hanno una forma C++ verificata**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (378 artefatti su 380).
 
 **51 file assembly su 51** hanno una forma C++ verificata contro l'`.asm`:
 - 49 tradotti: `source_sprite_packet`, `source_world_lighting`, `source_vehicle_draw_graph`, `source_vehicle_strip_producer`, `source_race_scene_small_children`, `source_scene_crt_power` (con CORE-MATH), `source_vehicle_update_dispatch`, `source_impact_particle_update`, `source_race_hud_draw`, `source_race_ring_render`, `source_ring_x87` (un'unità x87 software), `source_vehicle_draw_presentation`, e le foglie del menu `source_menu_option_fild`, `source_catalog_draw`, `source_menu_widget_y`, `source_title_y`, `source_language_draw`, `source_camera_store`, `source_gameplay_scale`, `source_application_clock`, `source_arcade_score`, `source_select_team`, `source_records_draw`, `source_unlock_draw`, `source_campaign_score`, `source_bmp_splash`, `source_selection_draw`, `source_model_strength`, `source_core_race_demo`, `source_vehicle_bootstrap`, `source_native_crt_fpu`, `source_scene_uv`, `source_trail_packet_writer`, `source_race_config`, `source_menu_fill`, `source_race_view_stage`, `source_level_settings`, `source_replay_normalize`, `source_scene_lights`, `source_music_buffer_size`, `source_world_submission`, `source_modify`, `source_enter_name`, `source_cold_vehicle_state`, `source_numeric`, `source_texture_motion`, `source_audio_region`, `source_race_lifecycle`, `source_score_popup_update`. Fuori da Windows `race_session` non contiene più assembly;
@@ -245,9 +245,11 @@ Decisioni:
 
 | Passo | Commit | Contenuto | Verifica |
 |---|---|---|---|
-| 3.1 | (questo commit) | Dipendenza SDL3: Homebrew sul Mac, sorgenti 3.4.18 nell'immagine Docker (dipendenze X11/Wayland/ALSA/PulseAudio), `cmake/platform_sdl3.cmake`, `sgn::platform::SdlRuntime` (sottosistemi SDL con RAII) | `platform_sdl3_contracts`: versione caricata ≥ quella degli header (3.4.18 ovunque), sottosistema eventi avviato e fermato senza display. 376 artefatti su 378 sulle cinque configurazioni |
+| 3.1 | `2e246a3` | Dipendenza SDL3: Homebrew sul Mac, sorgenti 3.4.18 nell'immagine Docker (dipendenze X11/Wayland/ALSA/PulseAudio), `cmake/platform_sdl3.cmake`, `sgn::platform::SdlRuntime` (sottosistemi SDL con RAII) | `platform_sdl3_contracts`: versione caricata ≥ quella degli header (3.4.18 ovunque), sottosistema eventi avviato e fermato senza display. 376 artefatti su 378 sulle cinque configurazioni |
 
-Passi successivi: 3.2 orologio, attese e timer periodico; 3.3 mixer audio; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
+| 3.2 | (questo commit) | `sgn::platform` (`clock.hpp`, solo C++ standard): `monotonic_ns`, `sleep_until_ns` (dorme fino a circa 1 ms prima della scadenza, poi cede il processore), `PeriodicTimer` (l'equivalente di `timeSetEvent`, senza deriva: inizio + k·periodo; dopo `stop()` il callback non viene più chiamato), `rescale_floor`. `SourceHostRebasedCounter` (PORT-FIX P1) sull'orologio monotono, con la stessa aritmetica di Windows. **Non** fornisco un contatore grezzo al posto di `Win32SourceOuterCounter`: troncato a 32 bit, un contatore in nanosecondi si avvolgerebbe ogni 4,3 s, cioè proprio il difetto che P1 corregge. Il ritmo dei frame (`source_host_pacing_win32`) dipende dal ciclo dei messaggi e dal renderer: passa a 3.5 e alla Fase 4 | `platform_clock_contracts`: `rescale_floor` uguale al floor calcolato a 128 bit su 2·10⁶ casi; monotonia; nessun risveglio anticipato; 6000 Hz virtuali; nessun callback dopo `stop()`. Le soglie di tempo sono larghe perché le build x86-64 girano emulate. 378 artefatti su 380 sulle cinque configurazioni |
+
+Passi successivi: 3.3 mixer audio; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
 
 ## Cause aperte
 
