@@ -209,7 +209,7 @@ class AsmProcedure
     struct Instruction
     {
         std::string op;
-        Operand a, b;
+        Operand a, b, c;
         unsigned line = 0;
         std::size_t target = 0; // jump destination index
         std::string target_label;
@@ -415,11 +415,14 @@ class AsmProcedure
         i.op = lower(text.substr(0, space));
         if (space != std::string_view::npos && !i.op.starts_with("j"))
         {
-            const auto rest = text.substr(space + 1);
-            const auto comma = rest.find(',');
-            i.a = operand(rest.substr(0, comma), line);
-            if (comma != std::string_view::npos)
-                i.b = operand(rest.substr(comma + 1), line);
+            const auto parts = split(text.substr(space + 1));
+            if (parts.size() > 3)
+                throw std::runtime_error("line " + std::to_string(line) + ": too many operands");
+            i.a = operand(parts[0], line);
+            if (parts.size() > 1)
+                i.b = operand(parts[1], line);
+            if (parts.size() > 2)
+                i.c = operand(parts[2], line);
         }
         return i;
     }
@@ -693,6 +696,26 @@ class AsmProcedure
             if (op != "test" && op != "cmp")
                 write_int(s, i, i.a, r);
         }
+        else if (op == "imul" && i.a.kind == Kind::gpr && i.c.kind != Kind::none)
+        {
+            // IMUL r, r/m, imm: the low bits of a signed product equal those of the unsigned one
+            // (the immediate is sign-extended first; flags not modelled).
+            const auto width = i.a.width;
+            const auto immediate = static_cast<std::uint64_t>(
+                static_cast<std::int64_t>(read_int(s, i, i.c) << (64 - 8 * width)) >> (64 - 8 * width));
+            write_int(s, i, i.a, read_int(s, i, i.b) * immediate);
+            s.cf_known = false;
+        }
+        else if (op == "sar")
+        {
+            const auto width = width_of(i);
+            const auto count = read_int(s, i, i.b) & (width == 8 ? 63 : 31);
+            const auto value = static_cast<std::int64_t>(read_int(s, i, i.a) << (64 - 8 * width)) >> (64 - 8 * width);
+            const auto r = static_cast<std::uint64_t>(value >> count);
+            set_zf(r, width);
+            s.cf_known = false;
+            write_int(s, i, i.a, r);
+        }
         else if (op == "dec" || op == "inc")
         {
             const auto r = read_int(s, i, i.a) + (op == "inc" ? 1 : static_cast<std::uint64_t>(-1));
@@ -799,6 +822,8 @@ class AsmProcedure
             arith(s, i, op == "fsubp", [](double x, double y) { return x - y; });
         else if (op == "fdiv" || op == "fdivp")
             arith(s, i, op == "fdivp", [](double x, double y) { return x / y; });
+        else if (op == "fsubr" || op == "fsubrp")
+            arith(s, i, op == "fsubrp", [](double x, double y) { return y - x; });
         else if (op == "fdivr" || op == "fdivrp")
             arith(s, i, op == "fdivrp", [](double x, double y) { return y / x; });
         else if (op == "fsqrt")
