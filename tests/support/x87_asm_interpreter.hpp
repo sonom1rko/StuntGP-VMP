@@ -213,6 +213,7 @@ class AsmProcedure
         unsigned width = 0;  // bytes (register or memory)
         unsigned reg = 0;    // gpr index, st index, or memory base (16 = .const label)
         unsigned shift = 0;  // 8 for AH/CH/DH/BH
+        unsigned index = 0, scale = 0; // [base+index*scale+disp]; scale 0: no index register
         std::int64_t value = 0;
         std::string label;
     };
@@ -398,8 +399,9 @@ class AsmProcedure
                     o.width = width;
             // Unsized (e.g. FNSTENV [RSP]): width 0, rejected by any instruction that needs a size.
             const auto inside = std::string(trim(std::string_view(t).substr(bracket + 1, t.find(']') - bracket - 1)));
-            const auto plus = inside.find_first_of("+-");
-            const auto base = std::string(trim(std::string_view(inside).substr(0, plus)));
+            // base [+ index*scale] [+/- displacement]
+            std::size_t at = inside.find_first_of("+-");
+            const auto base = std::string(trim(std::string_view(inside).substr(0, at)));
             Register r{};
             if (reg(base, r))
             {
@@ -409,11 +411,25 @@ class AsmProcedure
             }
             else
                 o.reg = 16, o.label = base; // .const label (RIP-relative in the object file)
-            if (plus != std::string::npos)
+            while (at != std::string::npos)
             {
-                o.value = number_value(std::string_view(inside).substr(plus + 1), line);
-                if (inside[plus] == '-')
-                    o.value = -o.value; // [r11-0e4h]
+                const char sign = inside[at];
+                const auto next = inside.find_first_of("+-", at + 1);
+                const auto term = std::string(trim(std::string_view(inside).substr(at + 1, next - at - 1)));
+                if (const auto star = term.find('*'); star != std::string::npos)
+                {
+                    Register x{};
+                    if (sign != '+' || o.scale || !reg(trim(std::string_view(term).substr(0, star)), x) || x.width != 8)
+                        throw std::runtime_error("line " + std::to_string(line) + ": unsupported index " + term);
+                    o.index = x.index;
+                    o.scale = static_cast<unsigned>(number_value(std::string_view(term).substr(star + 1), line));
+                }
+                else
+                {
+                    const auto v = number_value(term, line);
+                    o.value += sign == '-' ? -v : v; // [r11-0e4h]
+                }
+                at = next;
             }
             return o;
         }
@@ -458,7 +474,8 @@ class AsmProcedure
                 fail(i, "data label narrower than the operand");
             return const_cast<std::uint8_t *>(found->second.data());
         }
-        return reinterpret_cast<std::uint8_t *>(s.gpr[m.reg] + static_cast<std::uint64_t>(m.value));
+        const std::uint64_t index = m.scale ? s.gpr[m.index] * m.scale : 0;
+        return reinterpret_cast<std::uint8_t *>(s.gpr[m.reg] + index + static_cast<std::uint64_t>(m.value));
     }
     static std::uint64_t mask(unsigned width)
     {
@@ -742,6 +759,13 @@ class AsmProcedure
             const auto value = static_cast<std::int64_t>(read_int(s, i, i.a) << (64 - 8 * width)) >> (64 - 8 * width);
             const auto r = static_cast<std::uint64_t>(value >> count);
             set_zf(r, width);
+            s.cf_known = false;
+            write_int(s, i, i.a, r);
+        }
+        else if (op == "neg")
+        {
+            const auto r = 0 - read_int(s, i, i.a);
+            set_zf(r, i.a.width);
             s.cf_known = false;
             write_int(s, i, i.a, r);
         }
