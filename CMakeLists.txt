@@ -932,6 +932,9 @@ include(cmake/host_post_process.cmake)
 include(cmake/host_display_mode.cmake)
 endif() # WIN32 AND SGN_BUILD_RUNTIME (fine blocco dipendente da race_session)
 include(cmake/portable_host_wiring.cmake)
+if(NOT WIN32) # NEW, porting macOS/Linux (Fase 3): lo strato piattaforma SDL3
+  include(cmake/platform_sdl3.cmake)
+endif()
 if(BUILD_TESTING AND TARGET host_texture_upscale)
   # Porting macOS/Linux: pool workers get the caller's FP control (MXCSR on x86, <cfenv> elsewhere).
   add_executable(pass_parallel_fp_tests tests/pass_parallel_fp_tests.cpp)

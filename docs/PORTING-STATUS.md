@@ -1,6 +1,6 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 2: tutti i 51 file assembly hanno una forma C++ verificata**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (374 artefatti su 376).
+Ultimo aggiornamento: 2 novembre 2026, **Fase 2: tutti i 51 file assembly hanno una forma C++ verificata**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (376 artefatti su 378).
 
 **51 file assembly su 51** hanno una forma C++ verificata contro l'`.asm`:
 - 49 tradotti: `source_sprite_packet`, `source_world_lighting`, `source_vehicle_draw_graph`, `source_vehicle_strip_producer`, `source_race_scene_small_children`, `source_scene_crt_power` (con CORE-MATH), `source_vehicle_update_dispatch`, `source_impact_particle_update`, `source_race_hud_draw`, `source_race_ring_render`, `source_ring_x87` (un'unità x87 software), `source_vehicle_draw_presentation`, e le foglie del menu `source_menu_option_fild`, `source_catalog_draw`, `source_menu_widget_y`, `source_title_y`, `source_language_draw`, `source_camera_store`, `source_gameplay_scale`, `source_application_clock`, `source_arcade_score`, `source_select_team`, `source_records_draw`, `source_unlock_draw`, `source_campaign_score`, `source_bmp_splash`, `source_selection_draw`, `source_model_strength`, `source_core_race_demo`, `source_vehicle_bootstrap`, `source_native_crt_fpu`, `source_scene_uv`, `source_trail_packet_writer`, `source_race_config`, `source_menu_fill`, `source_race_view_stage`, `source_level_settings`, `source_replay_normalize`, `source_scene_lights`, `source_music_buffer_size`, `source_world_submission`, `source_modify`, `source_enter_name`, `source_cold_vehicle_state`, `source_numeric`, `source_texture_motion`, `source_audio_region`, `source_race_lifecycle`, `source_score_popup_update`. Fuori da Windows `race_session` non contiene più assembly;
@@ -11,8 +11,10 @@ Branch: `port/macos-linux`. Commit di base `297d321` (sorgenti originali), basel
 
 ## Come riprodurre
 
+Dalla Fase 3 serve SDL3 ≥ 3.4 (sul Mac: `brew install sdl3`). L'immagine Docker la compila dai sorgenti (3.4.18, archivio verificato con SHA-256). Senza SDL3 si può configurare con `-DSGN_WITH_SDL3=OFF`.
+
 ```bash
-# Linux (Docker, Ubuntu 24.04, GCC 14 / Clang 18); --platform linux/amd64 per x86-64 (emulato)
+# Linux (Docker, Ubuntu 24.04, GCC 14 / Clang 18, SDL3 3.4.18); --platform linux/amd64 per x86-64 (emulato)
 docker build -t sgn-linux:arm64 --platform linux/arm64 -f tools/porting/linux-baseline.Dockerfile tools/porting
 docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src sgn-linux:arm64 tools/porting/linux-baseline.sh gcc   build-gcc-aarch64
 docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src sgn-linux:arm64 tools/porting/linux-baseline.sh clang build-clang-aarch64
@@ -22,6 +24,8 @@ tools/porting/linux-baseline.sh apple build-appleclang-arm64
 tools/porting/rebuild.sh build-appleclang-arm64
 tools/porting/summary.sh build-appleclang-arm64
 python3 tools/porting/blocked_targets.py build-appleclang-arm64
+# le cinque configurazioni in parallelo (macOS + Linux GCC/Clang su arm64 e x86-64)
+tools/porting/verify_all.sh
 ```
 
 ## Riepilogo per configurazione (build da zero)
@@ -230,6 +234,20 @@ Ho compilato con `-fsyntax-only` su macOS gli 83 `.cpp` di `main_menu_integratio
 Le traduzioni 2.15–2.18 hanno ognuna la propria libreria `<nome>_portable` e il proprio test. I file C++ che le chiamano non sono ancora in un target costruito fuori da Windows: o includono `polygon_d3d12.hpp`/`windows.h` (menu, `source_core_race_draw_remaining`, `source_native_crt`, `source_scene_uv`), o compilano ma appartengono a target del blocco `WIN32 AND SGN_BUILD_RUNTIME` (`models_combined`, `main_audio_integration`, `source_race_view_stage`). Estrarre quei target è un lavoro a parte, legato alle Fasi 3 e 4.
 
 **Fase 2, parte assembly: completata.** Ogni `.asm` ha una forma C++ con test differenziale e mutazioni. Cosa resta prima di poter far girare il gioco fuori da Windows non è più assembly ma integrazione: estrarre dal blocco Windows i target che chiamano queste traduzioni (vedi "Cablaggio dei chiamanti") e le Fasi 3 e 4 (piattaforma e renderer), che richiedono la tua approvazione.
+
+## Fase 3: strato piattaforma (approvata il 2 novembre 2026: SDL3)
+
+Decisioni:
+- **Libreria: SDL3** per finestra, tastiera, gamepad e joystick, uscita audio e input di testo. Sul Mac la versione di Homebrew (3.4.18); in Docker la stessa versione compilata dai sorgenti, con l'archivio verificato. SDL3 non è copiata nel repository.
+- **Windows non cambia.** Win32, XAudio2 e DirectInput restano. `cmake/platform_sdl3.cmake` è incluso solo fuori da Windows.
+- **Mixer audio nostro, in C++,** dietro le interfacce `retail::Audio*` che esistono già; SDL3 fa solo da uscita. Anche su Windows l'audio non è DirectSound bit per bit (X3DAudio più un'attenuazione scritta a mano), quindi l'obiettivo è lo stesso modello della versione Windows, con le differenze documentate.
+- **Force feedback disattivato** su macOS e Linux, come un PC Windows senza dispositivi force feedback.
+
+| Passo | Commit | Contenuto | Verifica |
+|---|---|---|---|
+| 3.1 | (questo commit) | Dipendenza SDL3: Homebrew sul Mac, sorgenti 3.4.18 nell'immagine Docker (dipendenze X11/Wayland/ALSA/PulseAudio), `cmake/platform_sdl3.cmake`, `sgn::platform::SdlRuntime` (sottosistemi SDL con RAII) | `platform_sdl3_contracts`: versione caricata ≥ quella degli header (3.4.18 ovunque), sottosistema eventi avviato e fermato senza display. 376 artefatti su 378 sulle cinque configurazioni |
+
+Passi successivi: 3.2 orologio, attese e timer periodico; 3.3 mixer audio; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
 
 ## Cause aperte
 
