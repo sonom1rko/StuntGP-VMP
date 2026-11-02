@@ -53,6 +53,8 @@ sgn_x87_portable(source_race_hud_draw)
 sgn_x87_portable(source_ring_x87)
 sgn_x87_portable(source_race_ring_render)
 sgn_x87_portable(source_vehicle_draw_presentation)
+sgn_x87_portable(source_menu_option_fild)
+sgn_x87_portable(source_catalog_draw)
 
 # Decision A (docs/PORTING-STATUS.md): x87 transcendentals become correctly rounded binary64
 # functions from third_party/core-math (MIT, unmodified subset). GCC/Clang only, so it is
@@ -69,6 +71,11 @@ if(NOT SGN_SOURCE_X64_ASM)
   # (the Windows MSVC build keeps the assembly and does not build CORE-MATH).
   sgn_x87_portable(source_scene_crt_power)
   target_link_libraries(source_scene_crt_power_portable PUBLIC core_math)
+  # Menu leaves with FSIN/FCOS (x87_sin/x87_cos over CORE-MATH): same reason.
+  foreach(name source_menu_widget_y source_title_y source_language_draw)
+    sgn_x87_portable(${name})
+    target_link_libraries(${name}_portable PUBLIC core_math)
+  endforeach()
   if(BUILD_TESTING)
     add_executable(core_math_tests tests/core_math_tests.cpp)
     target_link_libraries(core_math_tests PRIVATE project_options core_math)

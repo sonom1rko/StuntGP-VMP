@@ -162,6 +162,13 @@ class AsmProcedure
         return code_.size();
     }
     class Session;
+    // FSIN/FCOS: the test supplies the function the translation uses (decision A: correctly
+    // rounded CORE-MATH). The interpreter adds the x87 rules around it on its own: an operand
+    // with |x| >= 2^63 stays unchanged (C2 = 1), infinity is invalid, NaN propagates.
+    void set_transcendentals(std::function<double(double)> sine, std::function<double(double)> cosine)
+    {
+        transcendentals_ = std::make_shared<Transcendentals>(Transcendentals{std::move(sine), std::move(cosine)});
+    }
     // Runs the procedure on an x87 state that persists across calls (registers, depth,
     // control word, condition codes), as the live host FPU does between the native
     // RingX87 leaf procedures. The stack does not have to be empty at RET.
@@ -169,9 +176,15 @@ class AsmProcedure
 
   private:
     struct State;
+    struct Transcendentals
+    {
+        std::function<double(double)> sine, cosine;
+    };
+    std::shared_ptr<const Transcendentals> transcendentals_;
     std::uint64_t run_in(State &s, std::initializer_list<std::uint64_t> arguments, bool empty_at_ret) const
     {
         s.data = data_.get();
+        s.transcendentals = transcendentals_.get();
         const std::array<unsigned, 4> registers{1, 2, 8, 9};
         const auto entry = reinterpret_cast<std::uint64_t>(s.frame.data() + s.frame.size() / 2);
         unsigned k = 0;
@@ -237,6 +250,7 @@ class AsmProcedure
         bool c1 = false, c1_known = true, sticky_known = true;
         bool al_unknown = false; // AL holds exception flags that are not modelled
         bool lenient_status = false; // Session: unmodelled C1/flags read as 0 instead of failing
+        const Transcendentals *transcendentals = nullptr;
         alignas(16) std::array<std::uint8_t, 1024> frame{};
     };
     std::vector<Instruction> code_;
@@ -864,6 +878,31 @@ class AsmProcedure
             s.sticky = static_cast<std::uint8_t>(sw & 0xff);
             s.c0 = sw >> 8 & 1, s.c1 = sw >> 9 & 1, s.c2 = sw >> 10 & 1, s.c3 = sw >> 14 & 1;
             s.c1_known = s.sticky_known = true;
+        }
+        else if ((op == "fsin" || op == "fcos") && s.transcendentals)
+        {
+            s.c1_known = false, s.sticky_known = false;
+            const double x = st(s, i, 0);
+            s.c2 = false;
+            if (std::isnan(x))
+                ; // propagates
+            else if (std::isinf(x))
+                st(s, i, 0) = std::numeric_limits<double>::quiet_NaN(); // invalid
+            else if (std::fabs(x) >= 0x1p63)
+                s.c2 = true; // out of range: operand unchanged
+            else
+                st(s, i, 0) = op == "fsin" ? s.transcendentals->sine(x) : s.transcendentals->cosine(x);
+        }
+        else if (op == "fisub" || op == "fisubr" || op == "fiadd" || op == "fimul" || op == "fidiv" || op == "fidivr")
+        {
+            require_arithmetic_control(s, i);
+            s.c1_known = false, s.sticky_known = false;
+            if (i.a.kind != Kind::mem || i.a.width != 4)
+                fail(i, "integer arithmetic needs a DWORD");
+            const double m = double(static_cast<std::int32_t>(read_int(s, i, i.a)));
+            auto &d = st(s, i, 0);
+            d = op == "fisub" ? d - m : op == "fisubr" ? m - d : op == "fiadd" ? d + m : op == "fimul" ? d * m
+                : op == "fidiv" ? d / m : m / d;
         }
         else if (op == "fyl2x" || op == "f2xm1" || op == "fscale" || op == "frndint" || op == "fsin" || op == "fcos")
             fail(i, "transcendental x87 instruction: not modelled (decision A)");
