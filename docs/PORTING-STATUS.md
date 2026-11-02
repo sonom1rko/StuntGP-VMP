@@ -121,6 +121,8 @@ Tabella dei tipi (motivo del passo 1.1):
 | 2.4 | (nessun `.asm`) | `f5adedf` | `source_world_frame_consumers` e le sue dipendenze collegate fuori da Windows. `pass_parallel.hpp`: lo stato FP passa ai thread con MXCSR su x86 (istruzioni identiche a prima) e con `<cfenv>` (FPCR/FPSR) su arm64. `_dupenv_s` sostituito fuori da Windows in `gpu_world_mode`, `gpu_world_track` e `host_wide_layout` | `pass_parallel_fp_contracts`: `FE_UPWARD` nel chiamante, divisione per zero solo nelle bande dei worker; passa su x86-64 e arm64. `world_frame_producer_tests` si costruisce (richiede dati) |
 | 2.5 | `source_vehicle_draw_graph_x64.asm` (120 righe) | `24546b3`, `fbc562c` | `42B580` (livello di dettaglio, soglie e confronti senza segno), `41C44C` (posa dell'ombra). Collegato a `race_session` fuori da Windows | 480.225 confronti; casi "a cavallo" delle soglie trovati con una ricerca binary64 esatta. Mutazioni: 9 rilevate, 2 equivalenti |
 | 2.6 | `source_vehicle_strip_producer_x64.asm` (206 righe) | `53e6e51` | 8 procedure delle scie; i byte di stato restituiti (AH) riproducono C0/C2/C3 e TOP. Collegato a `race_session` | 2.640.006 confronti, identici su macOS e Linux arm64/x86-64; casi diretti costruiti analiticamente. Mutazioni: 9 rilevate; **1 non rilevata**: riassociazione della somma di quadrati nella normalizzazione, perché 1 ulp della somma non raggiunge le uscite `float` senza input costruiti, che non ho trovato. Verificata solo per lettura |
+| 2.7 | `source_race_scene_small_children_x64.asm` (112 righe) | `efaf471` | Ambiente, cattura degli argomenti della POW (TBYTE esatti; control word `0x027F`, status word TOP 6), reciproco, raster gamma, curve. I valori a 80 bit trasportano sempre valori binary64: niente `float80` | 1.680.012 confronti; casi diretti sui limiti e casi "a cavallo" di un intero. Mutazioni: 7 rilevate, 2 equivalenti |
+| 2.8 | `source_scene_crt_power_x64.asm` (184 righe) | `59d3062` | POW `462BB0` ramo per ramo con gli stessi codici e siti; nucleo `fyl2x`/`f2xm1`/`fscale` → `cr_pow` (decisione A). Il record della chiamata è ora un tipo condiviso (`detail/source_scene_power_run.hpp`). Solo senza MASM | 68.825 record dei rami non trascendenti identici all'assembly interpretato; 49.043 record del nucleo verificati contro `cr_pow`. Mutazioni: 8 su 8 rilevate. **Non verificabile su Windows**: CORE-MATH non compila con MSVC, quindi lì manca il confronto con la `pow` x87 reale (servirebbe clang-cl) |
 
 Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64). Nessuna regressione `ctest` su Linux arm64 GCC/Clang e macOS.
 
@@ -200,7 +202,7 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 
 Avanzamento al 2 novembre 2026:
 - `source_vehicle_draw_graph` (2.5) e `source_vehicle_strip_producer` (2.6) portati e collegati a `race_session` fuori da Windows;
-- `source_race_scene_small_children` + `source_scene_crt_power`: legati alla decisione A, perché trasportano lo status word x87 e la `pow`. Ogni risultato normale della `pow` ha 53 bit (è un `double` esatto), quindi non serve un `float80`. CORE-MATH è ora integrata, quindi si possono portare;
+- `source_race_scene_small_children` (2.7) e `source_scene_crt_power` (2.8) portati e collegati a `race_session`. Ogni risultato normale della `pow` x87 ha 53 bit (è un `double` esatto), quindi non serve un `float80`;
 - i numeri casuali dei test differiscono tra x86-64 e aarch64 (libstdc++ usa `long double` in `generate_canonical`). Ogni piattaforma confronta comunque in modo rigoroso sui propri input.
 
 Prossimo passo: i 10 `.asm` di `race_session` (pipeline di disegno della gara), dal più piccolo:
@@ -266,6 +268,7 @@ Vedi "Fase 2" sopra. Fuori da Windows l'unico eseguibile portabile ancora blocca
 
 - GCC: `-Wmisleading-indentation` 57, `-Wclass-memaccess` 35, `-Wrange-loop-construct` 3, `-Wdangling-reference` 1. Sono tutti in file che non ho toccato.
 - Apple Clang: 5 `-Wnontrivial-memcall`, nel test F `vehicle_presentation_*`.
+- `-Wmissing-field-initializers` in `src/source_scene_crt_power.cpp:36` (`PowerRun run{&input, &storage.bypass_636528};`) e in `src/source_script_path_formatter.cpp`: codice originale, compilato per la prima volta fuori da Windows; non modificato.
 - Clang 18: 0.
 
 Non li ho corretti in massa (regola 7: niente diff rumorosi su file non toccati).
