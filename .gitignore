@@ -1,0 +1,6 @@
+# build trees / IDE
+cmake-build-*/
+build*/
+out/
+.idea/
+.DS_Store
