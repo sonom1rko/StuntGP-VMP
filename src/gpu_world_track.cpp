@@ -62,6 +62,7 @@ PmdPartCounts part_counts(std::span<const std::uint8_t> bytes, W part)
 }
 bool env_flag(const char *name) noexcept
 {
+#ifdef _WIN32
     char *value = nullptr;
     std::size_t length = 0;
     bool set = false;
@@ -71,6 +72,10 @@ bool env_flag(const char *name) noexcept
         std::free(value);
     }
     return set;
+#else
+    const char *value = std::getenv(name);
+    return value && std::strcmp(value, "1") == 0;
+#endif
 }
 // Parse once per level. Returns null when the part is outside the qualified
 // domain (NULL arrays, zero vertices, a coordinate naming a vertex >= +28,

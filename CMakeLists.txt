@@ -932,6 +932,12 @@ include(cmake/host_post_process.cmake)
 include(cmake/host_display_mode.cmake)
 endif() # WIN32 AND SGN_BUILD_RUNTIME (fine blocco dipendente da race_session)
 include(cmake/portable_host_wiring.cmake)
+if(BUILD_TESTING AND TARGET host_texture_upscale)
+  # Porting macOS/Linux: pool workers get the caller's FP control (MXCSR on x86, <cfenv> elsewhere).
+  add_executable(pass_parallel_fp_tests tests/pass_parallel_fp_tests.cpp)
+  target_link_libraries(pass_parallel_fp_tests PRIVATE host_texture_upscale)
+  add_test(NAME pass_parallel_fp_contracts COMMAND pass_parallel_fp_tests)
+endif()
 
 # R26 test wiring (test targets only, so the StuntGP_NEW link line is unchanged). source_music_runtime
 # (source_music_request.cpp) calls set_music_words_45f8e0 from retail_pause_music and scene_resources calls

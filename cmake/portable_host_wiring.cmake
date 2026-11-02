@@ -8,6 +8,16 @@ if(WIN32 AND SGN_BUILD_RUNTIME)
   return()
 endif()
 
+# ld64 warns for every repeated static library; the repeats are the intended static cycles
+# (race_session, spline resolution, material loading) that GNU ld needs. Silence only that.
+if(APPLE)
+  include(CheckLinkerFlag)
+  check_linker_flag(CXX "LINKER:-no_warn_duplicate_libraries" SGN_LD64_NO_DUPLICATE_WARNING)
+  if(SGN_LD64_NO_DUPLICATE_WARNING)
+    target_link_options(project_options INTERFACE "LINKER:-no_warn_duplicate_libraries")
+  endif()
+endif()
+
 # assets.cpp records load stages (host_texture_upscale.cmake adds this on Windows).
 target_sources(retail_assets PRIVATE src/host_load_timeline.cpp)
 
@@ -126,3 +136,43 @@ if(BUILD_TESTING)
   target_link_libraries(platform_audio_null_tests PRIVATE source_audio_default_device_session)
   add_test(NAME platform_audio_null_contracts COMMAND platform_audio_null_tests)
 endif()
+
+# World frame consumers (Fase 2). source_reconstruction_prefix.cmake, source_world_lighting,
+# host_presentation.cmake and the perf R19/R33 files declare these on Windows; the same
+# declarations here, without src/source_track_vertices_x64.asm and src/source_part_vertices_x64.asm,
+# which only the SGN_WORLD_X87_REFERENCE diagnostic build calls (detail/world_vertex_kernels.hpp
+# is the default form, tested by world_vertex_kernels_x87_contracts).
+add_library(source_world_track_view STATIC src/source_world_track_view.cpp src/source_world_track_vertices.cpp)
+target_link_libraries(source_world_track_view PUBLIC world_model_draw retail_camera_transform retail_world_polygon_frame
+  retail_world_local_camera retail_world_spatial_producer host_profiler host_texture_upscale)
+add_library(source_world_spatial_emission STATIC src/source_world_spatial_emission.cpp)
+target_link_libraries(source_world_spatial_emission PUBLIC retail_world_polygon_frame retail_world_spatial_producer)
+add_library(source_track_geometry_animation STATIC src/source_track_geometry_animation.cpp)
+target_link_libraries(source_track_geometry_animation PUBLIC model_resources contact_particle_allocator retail_camera)
+target_link_libraries(source_world_track_view PUBLIC source_world_spatial_emission source_track_geometry_animation)
+
+add_library(host_presentation STATIC src/host_presentation_tags.cpp)
+target_link_libraries(host_presentation PUBLIC project_options race_session)
+
+add_library(source_world_lighting STATIC src/source_world_lighting.cpp)
+target_link_libraries(source_world_lighting PUBLIC race_session retail_lighting source_world_lighting_portable)
+
+add_library(source_world_frame_consumers STATIC src/source_world_frame_consumers.cpp)
+target_link_libraries(source_world_frame_consumers PUBLIC world_model_draw retail_world_polygon_frame
+  retail_world_model_visibility retail_world_model_producer source_world_span source_world_track_view
+  source_world_lighting host_presentation host_texture_upscale)
+target_link_libraries(retail_world_background_models PUBLIC source_world_frame_consumers)
+target_link_libraries(retail_world_sprite_producer PUBLIC source_world_frame_consumers)
+
+# GPU world mode switch and the track-frame hook (gpu_world.cmake) and the widescreen
+# race view (wide_3d.cmake): portable host code that the world frame reaches. The
+# D3D12 GPU world submission stays Windows-only; without it the mode stays cpu_reference.
+add_library(gpu_world_mode STATIC src/gpu_world_mode.cpp)
+target_link_libraries(gpu_world_mode PUBLIC project_options)
+target_sources(source_world_track_view PRIVATE src/gpu_world_track.cpp)
+target_link_libraries(source_world_track_view PUBLIC gpu_world_mode)
+add_library(host_wide_layout STATIC src/host_wide_layout.cpp)
+target_link_libraries(host_wide_layout PUBLIC project_options retail_viewport)
+target_link_libraries(race_session PUBLIC host_wide_layout)
+target_link_libraries(host_presentation PUBLIC host_wide_layout)
+target_sources(race_session PRIVATE src/host_wide_race_view.cpp)

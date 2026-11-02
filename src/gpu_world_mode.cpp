@@ -11,16 +11,21 @@ namespace
 {
 Mode initial_mode() noexcept
 {
+    Mode mode = Mode::cpu_reference;
+#ifdef _WIN32
     // _dupenv_s keeps /W4 /WX clean (getenv is deprecated under MSVC).
     char *value = nullptr;
     std::size_t length = 0;
-    Mode mode = Mode::cpu_reference;
     if (_dupenv_s(&value, &length, "SGN_GPU_WORLD") == 0 && value)
     {
         if (std::strcmp(value, "1") == 0)
             mode = Mode::hybrid_exact;
         std::free(value);
     }
+#else
+    if (const char *value = std::getenv("SGN_GPU_WORLD"); value && std::strcmp(value, "1") == 0)
+        mode = Mode::hybrid_exact;
+#endif
     return mode;
 }
 std::atomic<std::uint32_t> &mode_word() noexcept
