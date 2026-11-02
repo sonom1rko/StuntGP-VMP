@@ -106,7 +106,7 @@ class AsmProcedure
         for (const auto &[text, at] : lines)
             emit(text, at, 0);
         // Pass 3: .const data and the requested PROC.
-        bool inside = false, in_const = false;
+        bool inside = false, in_const = false, found = false;
         std::vector<std::pair<std::string, unsigned>> body;
         for (const auto &[text, number] : expanded)
         {
@@ -139,13 +139,19 @@ class AsmProcedure
             }
             if (word == lower(name) && second == "endp")
             {
-                for (const auto &[text_line, at] : body)
-                    result.add(text_line, at);
-                return result;
+                inside = false;
+                found = true;
+                continue;
             }
-            body.emplace_back(text, number);
+            if (!found)
+                body.emplace_back(text, number);
         }
-        throw std::runtime_error("procedure " + std::string(name) + " not found in " + file.string());
+        // .const data may follow the procedure: the whole file has been read before building it.
+        if (!found)
+            throw std::runtime_error("procedure " + std::string(name) + " not found in " + file.string());
+        for (const auto &[text_line, at] : body)
+            result.add(text_line, at);
+        return result;
     }
     // RCX, RDX, R8, R9, then stack arguments, as in the Windows x64 calling convention.
     std::uint64_t run(std::initializer_list<std::uint64_t> arguments) const
@@ -180,6 +186,7 @@ class AsmProcedure
     // control word, condition codes), as the live host FPU does between the native
     // RingX87 leaf procedures. The stack does not have to be empty at RET.
     std::uint64_t run(Session &session, std::uint64_t rcx) const;
+    std::uint64_t run(Session &session, std::initializer_list<std::uint64_t> arguments) const;
 
   private:
     struct State;
@@ -253,6 +260,7 @@ class AsmProcedure
         unsigned depth = 0;
         std::uint16_t control = 0x027f; // Windows x64 / 429510: PC53, RC nearest, all masked
         bool c0 = false, c2 = false, c3 = false, zf = false, cf = false, cf_known = false;
+        bool less = false, less_known = false; // signed "less" (SF != OF), after CMP only
         const std::map<std::string, std::vector<std::uint8_t>> *data = nullptr;
         std::uint8_t sticky = 0; // status word bits 0..7 (exception flags, SF, ES)
         bool c1 = false, c1_known = true, sticky_known = true;
@@ -260,7 +268,7 @@ class AsmProcedure
         bool lenient_status = false; // Session: unmodelled C1/flags read as 0 instead of failing
         const Transcendentals *transcendentals = nullptr;
         std::uint32_t xmm0 = 0; // low DWORD
-        alignas(16) std::array<std::uint8_t, 1024> frame{};
+        alignas(16) std::array<std::uint8_t, 8192> frame{}; // RSP starts at the middle: 4 KiB each way
     };
     std::vector<Instruction> code_;
     std::map<std::string, std::size_t> labels_;
@@ -714,6 +722,12 @@ class AsmProcedure
                 taken = carry() || s.zf;
             else if (op == "ja" || op == "jnbe")
                 taken = !carry() && !s.zf;
+            else if (op == "jl" || op == "jle" || op == "jg" || op == "jge")
+            {
+                if (!s.less_known)
+                    fail(i, "signed jump after an instruction other than CMP");
+                taken = op == "jl" ? s.less : op == "jle" ? s.less || s.zf : op == "jg" ? !s.less && !s.zf : !s.less;
+            }
             else
                 fail(i, "conditional jump needs flags that are not modelled");
             return taken ? i.target : pc + 1;
@@ -722,6 +736,12 @@ class AsmProcedure
             write_int(s, i, i.a, read_int(s, i, i.b)), (void)width_of(i);
         else if (op == "movzx")
             write_int(s, i, i.a, read_int(s, i, i.b));
+        else if (op == "movsx")
+        {
+            const unsigned bits = 8 * (i.b.width ? i.b.width : 1);
+            const auto v = read_int(s, i, i.b);
+            write_int(s, i, i.a, static_cast<std::uint64_t>(static_cast<std::int64_t>(v << (64 - bits)) >> (64 - bits)));
+        }
         else if (op == "setz" || op == "sete" || op == "setnz" || op == "setne")
         {
             if (i.a.kind != Kind::gpr || i.a.width != 1)
@@ -751,6 +771,15 @@ class AsmProcedure
             else r = a << (b & (width == 8 ? 63 : 31));
             set_zf(r, width);
             const auto am = a & mask(width), bm = b & mask(width);
+            s.less_known = op == "cmp";
+            if (op == "cmp")
+            {
+                const auto sign = [&](std::uint64_t v) {
+                    const unsigned bits = 8 * width;
+                    return bits == 64 ? static_cast<std::int64_t>(v) : static_cast<std::int64_t>(v << (64 - bits)) >> (64 - bits);
+                };
+                s.less = sign(am) < sign(bm);
+            }
             if (op == "sub" || op == "cmp")
                 s.cf = am < bm, s.cf_known = true;
             else if (op == "add")
@@ -922,6 +951,21 @@ class AsmProcedure
             st(s, i, 0) = std::fmod(x, d);
             s.c2 = false, s.c0 = q >> 2 & 1u, s.c3 = q >> 1 & 1u, s.c1 = q & 1u, s.c1_known = true;
         }
+        else if (op == "fxsave")
+        {
+            // FCW, FSW (with TOP), abridged tag byte (1 = valid, physical order); the rest of the
+            // 512-byte image is not modelled and left untouched.
+            auto *image = address(s, i, i.a);
+            const auto sw = status_word(s, i, false);
+            const unsigned top = (8 - s.depth) & 7;
+            std::uint8_t tags = 0;
+            for (unsigned k = 0; k < s.depth; ++k)
+                tags = static_cast<std::uint8_t>(tags | 1u << ((top + k) & 7));
+            std::memcpy(image, &s.control, 2);
+            std::memcpy(image + 2, &sw, 2);
+            image[4] = tags;
+            image[5] = 0;
+        }
         else if (op == "fnclex")
             s.sticky = 0, s.sticky_known = true;
         else if (op == "fisub" || op == "fisubr" || op == "fiadd" || op == "fimul" || op == "fidiv" || op == "fidivr")
@@ -1012,5 +1056,9 @@ class AsmProcedure::Session
 inline std::uint64_t AsmProcedure::run(Session &session, std::uint64_t rcx) const
 {
     return run_in(session.s_, {rcx}, false);
+}
+inline std::uint64_t AsmProcedure::run(Session &session, std::initializer_list<std::uint64_t> arguments) const
+{
+    return run_in(session.s_, arguments, false);
 }
 } // namespace sgn::test::x87

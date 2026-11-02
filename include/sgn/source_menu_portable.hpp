@@ -41,4 +41,6 @@ void bmp_splash_fraction_45b669(const std::uint32_t *in, std::uint32_t *out) noe
 void bmp_splash_y_45b6b1(const std::uint32_t *in, std::uint32_t *out) noexcept;        // {phase, amplitude}
 void selection_player_x(const std::uint32_t *in, std::uint32_t *out) noexcept;         // {x, phase, track}
 void selection_frame_xy(const std::uint32_t *in, std::uint32_t *out) noexcept;         // {phase, int, x, y} -> {x, y}
+std::uint32_t menu_fill_alpha(std::uint32_t bits) noexcept;                            // src/source_menu_fill_portable.cpp
+void menu_fill_geometry(std::uint32_t *descriptor, const std::uint32_t *rectangle, std::uint32_t row) noexcept;
 } // namespace sgn::retail::portable_x87

@@ -57,9 +57,12 @@ sgn_x87_portable(source_menu_option_fild)
 sgn_x87_portable(source_catalog_draw)
 foreach(name source_camera_store source_gameplay_scale source_application_clock source_arcade_score source_select_team
              source_unlock_draw source_campaign_score source_model_strength source_core_race_demo
-             source_vehicle_bootstrap source_native_crt_fpu source_scene_uv source_trail_packet_writer)
+             source_vehicle_bootstrap source_native_crt_fpu source_scene_uv source_trail_packet_writer
+             source_race_config source_menu_fill source_race_view_stage source_level_settings source_replay_normalize)
   sgn_x87_portable(${name})
 endforeach()
+# 42CCEC/42CECC admission reads the x87 state, which without MASM is the RingX87 software unit.
+target_link_libraries(source_level_settings_portable PUBLIC source_ring_x87_portable)
 
 # Decision A (docs/PORTING-STATUS.md): x87 transcendentals become correctly rounded binary64
 # functions from third_party/core-math (MIT, unmodified subset). GCC/Clang only, so it is
