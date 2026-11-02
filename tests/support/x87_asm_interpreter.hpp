@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
@@ -30,7 +31,7 @@
 //    CF (CMP/SUB/ADD set it, TEST/AND/OR/XOR clear it, INC/DEC keep it; shifts
 //    leave it unmodelled and a jump that then reads it fails).
 //    A 32-bit write clears bits 32..63, also for a CMOVcc whose condition fails.
-//  - MACRO/ENDM without parameters are expanded; .const DWORD data is addressable
+//  - MACRO p1,p2/ENDM are expanded everywhere (also file-level PROC generators); .const DWORD data is addressable
 //    by label; arguments after the fourth are placed at [RSP+40...] on entry.
 namespace sgn::test::x87
 {
@@ -44,35 +45,66 @@ class AsmProcedure
             throw std::runtime_error("cannot open " + file.string());
         AsmProcedure result;
         result.data_ = std::make_shared<std::map<std::string, std::uint32_t>>();
-        std::map<std::string, std::vector<std::pair<std::string, unsigned>>> macros;
-        std::vector<std::pair<std::string, unsigned>> body;
-        std::string current_macro;
-        bool inside = false, in_const = false;
-        std::string line;
-        unsigned number = 0;
-        while (std::getline(in, line))
+        // Pass 1: comment-free lines; MACRO p1,p2 ... ENDM definitions are set aside.
+        struct Macro
         {
-            ++number;
-            if (const auto comment = line.find(';'); comment != std::string::npos)
-                line.erase(comment);
-            const std::string text(trim(line));
-            if (text.empty())
-                continue;
+            std::vector<std::string> params;
+            std::vector<std::pair<std::string, unsigned>> body;
+        };
+        std::map<std::string, Macro> macros;
+        std::vector<std::pair<std::string, unsigned>> lines;
+        {
+            std::string line, current;
+            unsigned number = 0;
+            while (std::getline(in, line))
+            {
+                ++number;
+                if (const auto comment = line.find(';'); comment != std::string::npos)
+                    line.erase(comment);
+                const std::string text(trim(line));
+                if (text.empty())
+                    continue;
+                const auto rest = trim(std::string_view(text).substr(first_word(text).size()));
+                if (!current.empty())
+                {
+                    if (lower(first_word(text)) == "endm")
+                        current.clear();
+                    else
+                        macros[current].body.emplace_back(text, number);
+                    continue;
+                }
+                if (lower(first_word(rest)) == "macro")
+                {
+                    current = lower(first_word(text));
+                    for (const auto &p : split(trim(rest.substr(first_word(rest).size()))))
+                        macros[current].params.push_back(lower(p));
+                    continue;
+                }
+                lines.emplace_back(text, number);
+            }
+        }
+        // Pass 2: expand macro uses (also at file level, where they generate PROCs).
+        std::vector<std::pair<std::string, unsigned>> expanded;
+        std::function<void(const std::string &, unsigned, unsigned)> emit = [&](const std::string &text, unsigned at,
+                                                                                 unsigned depth) {
+            const auto found = macros.find(lower(first_word(text)));
+            if (found == macros.end())
+                return expanded.emplace_back(text, at), void();
+            if (depth > 16)
+                throw std::runtime_error("line " + std::to_string(at) + ": macro recursion");
+            const auto args = split(trim(std::string_view(text).substr(first_word(text).size())));
+            for (const auto &[body, body_at] : found->second.body)
+                emit(substitute(body, found->second.params, args), body_at, depth + 1);
+        };
+        for (const auto &[text, at] : lines)
+            emit(text, at, 0);
+        // Pass 3: .const data and the requested PROC.
+        bool inside = false, in_const = false;
+        std::vector<std::pair<std::string, unsigned>> body;
+        for (const auto &[text, number] : expanded)
+        {
             const auto word = lower(first_word(text));
             const auto second = lower(first_word(trim(std::string_view(text).substr(first_word(text).size()))));
-            if (!current_macro.empty())
-            {
-                if (word == "endm")
-                    current_macro.clear();
-                else
-                    macros[current_macro].emplace_back(text, number);
-                continue;
-            }
-            if (second == "macro")
-            {
-                current_macro = lower(first_word(text));
-                continue;
-            }
             if (word == ".const")
             {
                 in_const = true;
@@ -86,7 +118,7 @@ class AsmProcedure
             if (in_const && second == "dword")
             {
                 const auto value = trim(std::string_view(text).substr(text.find_first_of(" \t")));
-                (*result.data_)[lower(first_word(text))] =
+                (*result.data_)[word] =
                     static_cast<std::uint32_t>(number_value(trim(value.substr(value.find_first_of(" \t"))), number));
                 continue;
             }
@@ -98,7 +130,7 @@ class AsmProcedure
             if (word == lower(name) && second == "endp")
             {
                 for (const auto &[text_line, at] : body)
-                    result.add(text_line, at, macros);
+                    result.add(text_line, at);
                 return result;
             }
             body.emplace_back(text, number);
@@ -186,8 +218,7 @@ class AsmProcedure
     std::map<std::string, std::size_t> labels_;
     std::shared_ptr<std::map<std::string, std::uint32_t>> data_;
 
-    void add(const std::string &text, unsigned line,
-             const std::map<std::string, std::vector<std::pair<std::string, unsigned>>> &macros)
+    void add(const std::string &text, unsigned line)
     {
         if (text.back() == ':')
         {
@@ -199,12 +230,6 @@ class AsmProcedure
         }
         if (text.front() == '.') // .allocstack / .endprolog: unwind data only
             return;
-        if (const auto macro = macros.find(lower(first_word(text))); macro != macros.end())
-        {
-            for (const auto &[body, at] : macro->second)
-                add(body, at, macros);
-            return;
-        }
         auto i = parse(text, line);
         if (i.op.starts_with("j"))
         {
@@ -227,6 +252,47 @@ class AsmProcedure
     static std::string_view first_word(std::string_view s)
     {
         return s.substr(0, s.find_first_of(" \t"));
+    }
+    static std::vector<std::string> split(std::string_view s)
+    {
+        std::vector<std::string> parts;
+        while (!s.empty())
+        {
+            const auto comma = s.find(',');
+            parts.emplace_back(trim(s.substr(0, comma)));
+            if (comma == std::string_view::npos)
+                break;
+            s.remove_prefix(comma + 1);
+        }
+        return parts;
+    }
+    // Whole-word, case-insensitive replacement of macro parameters.
+    static std::string substitute(const std::string &text, const std::vector<std::string> &params,
+                                  const std::vector<std::string> &args)
+    {
+        std::string out;
+        for (std::size_t i = 0; i < text.size();)
+        {
+            const auto word_char = [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+            };
+            if (!word_char(text[i]))
+            {
+                out += text[i++];
+                continue;
+            }
+            auto j = i;
+            while (j < text.size() && word_char(text[j]))
+                ++j;
+            const auto token = text.substr(i, j - i);
+            std::string replacement = token;
+            for (std::size_t k = 0; k < params.size(); ++k)
+                if (lower(token) == params[k])
+                    replacement = k < args.size() ? args[k] : std::string{};
+            out += replacement;
+            i = j;
+        }
+        return out;
     }
     static std::string lower(std::string_view s)
     {
@@ -509,6 +575,8 @@ class AsmProcedure
         }
         if (op == "mov")
             write_int(s, i, i.a, read_int(s, i, i.b)), (void)width_of(i);
+        else if (op == "movzx")
+            write_int(s, i, i.a, read_int(s, i, i.b));
         else if (op == "cmove" || op == "cmovne")
         {
             const bool condition = op == "cmove" ? s.zf : !s.zf;
@@ -593,6 +661,13 @@ class AsmProcedure
             arith(s, i, op == "fsubp", [](double x, double y) { return x - y; });
         else if (op == "fdiv" || op == "fdivp")
             arith(s, i, op == "fdivp", [](double x, double y) { return x / y; });
+        else if (op == "fdivr" || op == "fdivrp")
+            arith(s, i, op == "fdivrp", [](double x, double y) { return y / x; });
+        else if (op == "fsqrt")
+        {
+            require_arithmetic_control(s, i);
+            st(s, i, 0) = std::sqrt(st(s, i, 0)); // correctly rounded, as FSQRT under PC53
+        }
         else if (op == "fcom" || op == "fcomp")
         {
             compare(s, st(s, i, 0), i.a.kind == Kind::mem ? load(s, i, i.a) : st(s, i, i.a.kind == Kind::st ? i.a.reg : 1));
