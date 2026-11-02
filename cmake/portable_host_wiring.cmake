@@ -176,3 +176,8 @@ target_link_libraries(host_wide_layout PUBLIC project_options retail_viewport)
 target_link_libraries(race_session PUBLIC host_wide_layout)
 target_link_libraries(host_presentation PUBLIC host_wide_layout)
 target_sources(race_session PRIVATE src/host_wide_race_view.cpp)
+
+# race_session children whose assembly has a verified C++ form (Fase 2; tests
+# <name>_portable_contracts). Same sources as on Windows, translation instead of MASM.
+target_sources(race_session PRIVATE src/source_vehicle_draw_graph.cpp)
+target_link_libraries(race_session PUBLIC source_vehicle_draw_graph_portable)
