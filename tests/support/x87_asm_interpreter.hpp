@@ -26,7 +26,9 @@
 //    fails otherwise; FISTP honours the RC field (the source sets chop around it).
 //  - FCOM/FCOMP set C3/C2/C0 (>: 000, <: 001, =: 100, unordered: 111); FNSTSW
 //    copies them with TOP into AX. FLD leaves C0/C2/C3 unchanged, as hardware does.
-//  - Integer instructions on 64/32/16/8-bit registers (AH included), ZF only.
+//  - Integer instructions on 64/32/16/8-bit registers (AH included), with ZF and
+//    CF (CMP/SUB/ADD set it, TEST/AND/OR/XOR clear it, INC/DEC keep it; shifts
+//    leave it unmodelled and a jump that then reads it fails).
 //    A 32-bit write clears bits 32..63, also for a CMOVcc whose condition fails.
 //  - MACRO/ENDM without parameters are expanded; .const DWORD data is addressable
 //    by label; arguments after the fourth are placed at [RSP+40...] on entry.
@@ -176,7 +178,7 @@ class AsmProcedure
         std::array<double, 8> st{};
         unsigned depth = 0;
         std::uint16_t control = 0x027f; // Windows x64 / 429510: PC53, RC nearest, all masked
-        bool c0 = false, c2 = false, c3 = false, zf = false;
+        bool c0 = false, c2 = false, c3 = false, zf = false, cf = false, cf_known = false;
         const std::map<std::string, std::uint32_t> *data = nullptr;
         alignas(16) std::array<std::uint8_t, 1024> frame{};
     };
@@ -481,6 +483,11 @@ class AsmProcedure
         {
             if (i.target == SIZE_MAX)
                 fail(i, "unknown label " + i.target_label);
+            const auto carry = [&] {
+                if (!s.cf_known)
+                    fail(i, "CF read after an instruction whose CF is not modelled");
+                return s.cf;
+            };
             bool taken;
             if (op == "jmp")
                 taken = true;
@@ -488,6 +495,14 @@ class AsmProcedure
                 taken = s.zf;
             else if (op == "jne" || op == "jnz")
                 taken = !s.zf;
+            else if (op == "jc" || op == "jb" || op == "jnae")
+                taken = carry();
+            else if (op == "jnc" || op == "jae" || op == "jnb")
+                taken = !carry();
+            else if (op == "jbe" || op == "jna")
+                taken = carry() || s.zf;
+            else if (op == "ja" || op == "jnbe")
+                taken = !carry() && !s.zf;
             else
                 fail(i, "conditional jump needs flags that are not modelled");
             return taken ? i.target : pc + 1;
@@ -513,6 +528,15 @@ class AsmProcedure
             else if (op == "shr") r = (a & mask(width)) >> (b & (width == 8 ? 63 : 31));
             else r = a << (b & (width == 8 ? 63 : 31));
             set_zf(r, width);
+            const auto am = a & mask(width), bm = b & mask(width);
+            if (op == "sub" || op == "cmp")
+                s.cf = am < bm, s.cf_known = true;
+            else if (op == "add")
+                s.cf = ((am + bm) & mask(width)) < am, s.cf_known = true;
+            else if (op == "shr" || op == "shl")
+                s.cf_known = false;
+            else
+                s.cf = false, s.cf_known = true;
             if (op != "test" && op != "cmp")
                 write_int(s, i, i.a, r);
         }
