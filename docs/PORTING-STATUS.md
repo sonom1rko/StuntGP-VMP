@@ -1,6 +1,10 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**: 1 file assembly su 51 portato (`source_sprite_packet_x64.asm`). Fase 1 completata (passi 1.1–1.7).
+Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**. 4 file assembly su 51 hanno una forma C++ verificata contro l'`.asm`:
+- 2 tradotti: `source_sprite_packet`, `source_world_lighting`;
+- 2 già tradotti dal progetto (kernel R19), ora verificati: `source_part_vertices`, `source_track_vertices`.
+
+Fase 1 completata (passi 1.1–1.7).
 Branch: `port/macos-linux`. Commit di base `297d321` (sorgenti originali), baseline Fase 0 in `ab4fcd5`.
 
 ## Come riprodurre
@@ -97,22 +101,31 @@ Tabella dei tipi (motivo del passo 1.1):
    Quindi un `double` C++ con `-ffp-contract=off` è **bit-esatto per ogni risultato non NaN**: non serve un `float80` software per questi file.
 4. **NaN.** Un NaN *generato* (es. `inf*0`) è NaN su tutte le piattaforme, ma il segno e il payload dipendono dall'host: l'indefinito x87 è `0xFFC00000`, il NaN di default AArch64 è `0x7FC00000`. Il test conta questi casi a parte (vedi decisione B sotto).
 5. **Test differenziale per ogni file.** L'oracolo `tests/support/x87_asm_interpreter.hpp` esegue **il testo `.asm` reale**, istruzione per istruzione, sulla memoria vera. Il confronto quindi non è con una seconda lettura dell'assembly. Un'istruzione non implementata ferma il test. Su Windows x64 lo stesso test confronta anche con l'assembly eseguito davvero.
-6. **Il test va a sua volta verificato con mutazioni.** Con input casuali una somma riassociata *non* viene rilevata: dopo l'arrotondamento a binary32 la differenza appare circa una volta su 2²⁹. Per questo c'è una famiglia di input "a cancellazione" (mantisse 1/1,5, esponenti a 60 bit di distanza), che rende visibile l'ordine delle somme.
+6. **Il test va a sua volta verificato con mutazioni.** Introduco errori plausibili (riassociazioni, `>=` al posto di `>`, arrotondamenti in più o in meno, offset e costanti sbagliati), controllo che il test li rilevi, poi ripristino il file. Ogni mutazione non rilevata va spiegata: o è **equivalente** (dimostrato), o rivela un buco negli input, che va chiuso. È così che sono nate:
+   - la famiglia **"cancellazione"** (mantisse 1/1,5, esponenti a 60 bit di distanza). Con input casuali una somma riassociata appare solo circa una volta su 2²⁹ dopo l'arrotondamento a binary32;
+   - la famiglia **"confine"**: le costanti dei rami e i loro vicini a 1 ulp, più 0, ±1, ±∞ e NaN;
+   - i **casi diretti di uguaglianza**, per i confronti in cui solo `==` distingue `>` da `>=`.
+7. **Un solo NaN negli input**, quello che l'host genera per `inf−inf`. Quando due NaN diversi si incontrano, quale si propaga dipende dall'hardware **e dall'ordine degli operandi che il compilatore sceglie** per le operazioni commutative (GCC x86-64 li scambia). Il segno del NaN arriva fino agli **interi** derivati, come le maschere di clipping fatte di bit di segno. Su x86 quel NaN è `0xFFC00000`, cioè l'indefinito x87, quindi il confronto su Windows con l'assembly reale è esatto anche con i NaN.
+8. **Riuso prima di tradurre.** Se il progetto ha già una forma C++ (per es. i kernel R19 di `include/sgn/detail/world_vertex_kernels.hpp`, con l'`.asm` tenuto come riferimento `SGN_WORLD_X87_REFERENCE`), non scrivo un duplicato: verifico la forma esistente contro l'assembly.
 
 ### File portati
 
 | # | File | Commit | Funzioni | Verifica |
 |---|---|---|---|---|
-| 2.1 | `source_sprite_packet_x64.asm` (114 righe) | `cb0ce99` | `43462F` (prodotto vettoriale), `4346CD..4347B4` (vertice sprite) | 500.000 confronti bit a bit con l'interprete, identici su macOS arm64, Linux arm64 e x86-64; 79.716 casi NaN contati a parte. Le mutazioni (5 riassociazioni, operandi invertiti, arrotondamento mancante o in più, offset sbagliato) vengono tutte rilevate. **Da eseguire su Windows** per il confronto con l'assembly reale. |
+| 2.1 | `source_sprite_packet_x64.asm` (114 righe) | `cb0ce99`, `e2ce934` | `43462F` (prodotto vettoriale), `4346CD..4347B4` (vertice sprite) | 500.000 confronti bit a bit con l'interprete, identici su macOS arm64, Linux arm64 e x86-64; 79.716 casi NaN contati a parte. Le mutazioni (5 riassociazioni, operandi invertiti, arrotondamento mancante o in più, offset sbagliato) vengono tutte rilevate. **Da eseguire su Windows** per il confronto con l'assembly reale. |
+| 2.2→2.3 | `source_part_vertices_x64.asm` (143), `source_track_vertices_x64.asm` (146) | `b623e10` | Già sostituiti nella build normale dai kernel R19 (`world_vertex_kernels.hpp`); la mia traduzione 2.2 era un duplicato ed è stata rimossa | `world_vertex_kernels_x87_contracts`: 1.680.000 confronti dei kernel esistenti (anche `light_dot`/`ftol`/`point`) con i tre `.asm`, identici su macOS, Linux arm64 e x86-64 |
+| 2.3 | `source_world_lighting_x64.asm` (579 righe, 11 procedure) | `b623e10` | Le 8 procedure ancora in assembly nella build normale: `42D9E7`, `44FB00`, `44EB8F`, `44EFD0`, `42B406`, `42B462`, `42B499`, `42D88F`. `dot`/`ftol`/`point` sono già in C++ (R19) | 1.561.080 confronti di intere immagini di memoria + valori di ritorno, casi diretti di uguaglianza. 14 mutazioni: 12 rilevate, 2 equivalenti (`strength>=1` contro `>1`: con `==1` entrambe usano 1,0; clamp del blend: il valore arrotondato è già `1.0f`) |
 
-Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64).
+Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64). Nessuna regressione `ctest` su Linux arm64 GCC/Clang e macOS.
 
 ### Decisioni aperte per i prossimi file
 
 - **A. Istruzioni trascendenti** (`fsin`, `fcos`, `fyl2x`, `f2xm1`). Non sono arrotondate correttamente, ignorano il controllo di precisione (danno sempre 64 bit) e il risultato dipende dalla microcodifica della CPU. Nessuna `std::sin` le riproduce bit per bit. Le usano 7 file di menu (`menu_widget_y`, `title_y`, `language_draw`, `records_draw`, `bmp_splash`, `selection_draw`, `enter_name`) e `source_scene_crt_power` (potenza, nella scena di gara). Le opzioni:
   1. un'emulazione software del comportamento x87 Intel, che sarebbe una dipendenza esterna (es. il codice FPU di Bochs, licenza da verificare);
   2. un risultato arrotondato correttamente (dipendenza da valutare, es. CORE-MATH), documentando che può differire dall'x87 nell'ultimo bit a 80 bit. Dopo l'arrotondamento a `float` succede molto raramente.
-- **B. NaN generati.** Restano NaN (scelta attuale, documentata) oppure si emula il NaN indefinito x87 (`0xFFC00000`) su arm64, al prezzo di un controllo dopo ogni operazione.
+- **B. NaN** (precisata con il punto 7 del metodo). Su x86, compreso Windows, il NaN generato è l'indefinito x87, quindi con input "puliti" i risultati coincidono. Su **arm64** il NaN generato è positivo (`0x7FC00000`), e il suo segno passa in tutti gli interi ricavati da bit di segno (maschere di clipping). Inoltre con due NaN *diversi* in ingresso nessun compilatore C++ garantisce quale si propaghi. Le opzioni:
+  1. accettarlo: riguarda solo geometria già corrotta (NaN in ingresso), come dice anche il commento R19 in `world_vertex_kernels.hpp`;
+  2. emulare le regole NaN dell'x87 con un controllo esplicito nelle operazioni che finiscono in bit di segno.
 
 ### Inventario dei 51 file (ordinati per dimensione)
 
@@ -175,7 +188,12 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 | 817 | `source_score_popup_update_x64.asm` | 4 | 423 | fcom, fcomp, fcompp, fdiv, fild, fistp, fldcw, fnstsw, fstcw, fsubr | sì | main_audio_integration.cmake |
 
 
-Ordine proposto: prima i file che sbloccano target portabili, cioè `source_part_vertices_x64.asm` e `source_world_lighting_x64.asm` per `source_world_frame_consumers` → `world_frame_producer_tests`; poi `race_session` (10 file) e via via i più piccoli. I file di menu e `source_scene_crt_power` vengono dopo la decisione A.
+Prossimo passo: collegare fuori da Windows `source_world_lighting` e `source_world_frame_consumers`, che oggi sono nel blocco Windows. Così si sblocca `world_frame_producer_tests`. Prima però servono:
+- `source_world_track_view`, che ha a sua volta i suoi `.asm`;
+- `host_presentation`;
+- un'astrazione per `include/sgn/detail/pass_parallel.hpp`, che propaga lo stato FP ai thread di lavoro tramite **MXCSR** (`_mm_getcsr`, solo x86). Su arm64 l'equivalente è FPCR/FPSR; si può usare `<cfenv>` lasciando identico il ramo Windows.
+
+Poi `race_session` (10 file) e via via i più piccoli. I file di menu e `source_scene_crt_power` vengono dopo la decisione A.
 
 ## Cause aperte
 
@@ -267,7 +285,8 @@ cmake --build <build-windows> && ctest --test-dir <build-windows> --output-on-fa
 ```
 
 - `persistence_source_transport_contracts` (nuovo): deve passare, perché conferma che i codici attesi (3, 183, 18) sono quelli dell'API Win32 reale.
-- `source_sprite_packet_portable_contracts` (nuovo): deve passare e stampare `"native_asm_compared":true`, che è il confronto bit a bit della traduzione C++ con l'assembly eseguito davvero dall'FPU x87. Stampa anche quanti casi NaN hanno payload diversi (decisione B).
+- `source_sprite_packet_portable_contracts` e `source_world_lighting_portable_contracts` (nuovi): devono passare e stampare `"native_asm_compared":true`, che è il confronto bit a bit delle traduzioni C++ con l'assembly eseguito davvero dall'FPU x87. Stampano anche quanti casi NaN hanno payload diversi (decisione B).
+- `world_vertex_kernels_x87_contracts` (nuovo): confronta i kernel R19 con l'interprete dell'`.asm`; deve passare anche con MSVC.
 - `persistence_host_contracts`: deve continuare a passare (il test ora usa helper per la preparazione).
 - `contact_solver_oracle` e `vehicle_presentation_frame_tests` non dovrebbero compilare nemmeno con MSVC; `retail_frontend_initialization_contracts`, `retail_frontend_navigation_initialization_contracts` e `source_boot_config_receiving` dovrebbero fallire anche lì.
 - Il gioco `StuntGP_NEW` deve compilare e partire come prima.
