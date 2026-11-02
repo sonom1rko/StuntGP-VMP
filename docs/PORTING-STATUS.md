@@ -201,7 +201,6 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 Avanzamento al 2 novembre 2026:
 - `source_vehicle_draw_graph` (2.5) e `source_vehicle_strip_producer` (2.6) portati e collegati a `race_session` fuori da Windows;
 - `source_race_scene_small_children` + `source_scene_crt_power`: legati alla decisione A, perché trasportano lo status word x87 e la `pow`. Ogni risultato normale della `pow` ha 53 bit (è un `double` esatto), quindi non serve un `float80`. CORE-MATH è ora integrata, quindi si possono portare;
-- `source_vehicle_strip_producer` portato (2.6);
 - i numeri casuali dei test differiscono tra x86-64 e aarch64 (libstdc++ usa `long double` in `generate_canonical`). Ogni piattaforma confronta comunque in modo rigoroso sui propri input.
 
 Prossimo passo: i 10 `.asm` di `race_session` (pipeline di disegno della gara), dal più piccolo:
