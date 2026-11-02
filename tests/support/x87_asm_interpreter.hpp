@@ -706,6 +706,11 @@ class AsmProcedure
             write_int(s, i, i.a, read_int(s, i, i.b) * immediate);
             s.cf_known = false;
         }
+        else if (op == "imul" && i.a.kind == Kind::gpr && i.c.kind == Kind::none)
+        {
+            write_int(s, i, i.a, read_int(s, i, i.a) * read_int(s, i, i.b)); // low bits; flags not modelled
+            s.cf_known = false;
+        }
         else if (op == "sar")
         {
             const auto width = width_of(i);

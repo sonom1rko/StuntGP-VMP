@@ -49,6 +49,7 @@ sgn_x87_portable(source_vehicle_strip_producer)
 sgn_x87_portable(source_race_scene_small_children)
 sgn_x87_portable(source_vehicle_update_dispatch)
 sgn_x87_portable(source_impact_particle_update)
+sgn_x87_portable(source_race_hud_draw)
 
 # Decision A (docs/PORTING-STATUS.md): x87 transcendentals become correctly rounded binary64
 # functions from third_party/core-math (MIT, unmodified subset). GCC/Clang only, so it is
