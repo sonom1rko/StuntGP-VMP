@@ -8,6 +8,9 @@
 //   src/source_menu_widget_y_x64.asm     -> src/source_menu_widget_y_portable.cpp   (FSIN)
 //   src/source_title_y_x64.asm           -> src/source_title_y_portable.cpp         (FSIN)
 //   src/source_language_draw_x64.asm     -> src/source_language_draw_portable.cpp   (FSIN, FCOS)
+//   src/source_camera_store_x64.asm, source_gameplay_scale_x64.asm, source_application_clock_x64.asm,
+//   source_arcade_score_x64.asm, source_select_team_x64.asm, source_records_draw_x64.asm (FSIN)
+//                                         -> src/<same name>_portable.cpp
 // Numeric premise and NaN policy: include/sgn/source_sprite_packet_portable.hpp; FSIN/FCOS:
 // include/sgn/detail/x87_transcendental.hpp (decision A, built only without MASM).
 namespace sgn::retail::portable_x87
@@ -17,4 +20,13 @@ void catalog_coordinate_4528c6(const std::uint32_t *in, std::uint32_t *out) noex
 void menu_widget_y_43ce02(const std::uint32_t *in, std::uint32_t *out) noexcept;      // {phase, integer}
 void title_y_45c1eb(const std::uint32_t *in, std::uint32_t *out) noexcept;            // {phase, lift}
 void language_flag_xy_452ee1(const std::uint32_t *in, std::uint32_t *out) noexcept;   // {index, phase, count} -> {x, y}
+void camera_store_4349a2(const std::uint64_t *value, float *out) noexcept;
+void gameplay_multiply_store(const std::uint64_t *value, const std::uint32_t *scale, float *out) noexcept;
+float application_frame_scale(std::uint32_t milliseconds) noexcept;
+std::uint32_t frontend_sprite_alpha_438759(std::uint32_t alpha) noexcept;           // low DWORD of FISTP (chop)
+void select_team_index_45b831(const std::uint32_t *in, std::uint32_t *out) noexcept;
+void select_team_strip_45ba34(const std::uint32_t *in, std::uint32_t *out) noexcept;
+void select_team_next_45ba89(const std::uint32_t *in, std::uint32_t *out) noexcept;
+void records_first_y_45955f(const std::uint32_t *in, std::uint32_t *out) noexcept;   // {visible-1, trunc scroll, scroll}
+void records_wave_4595e8(const std::uint32_t *in, std::uint32_t *out) noexcept;      // {phase, odd, odd phase, amplitude}
 } // namespace sgn::retail::portable_x87

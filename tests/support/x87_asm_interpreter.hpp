@@ -161,6 +161,13 @@ class AsmProcedure
     {
         return code_.size();
     }
+    // Procedures that return a float: the low DWORD of XMM0 at RET.
+    std::uint32_t run_float(std::initializer_list<std::uint64_t> arguments) const
+    {
+        State s;
+        run_in(s, arguments, true);
+        return s.xmm0;
+    }
     class Session;
     // FSIN/FCOS: the test supplies the function the translation uses (decision A: correctly
     // rounded CORE-MATH). The interpreter adds the x87 rules around it on its own: an operand
@@ -218,7 +225,8 @@ class AsmProcedure
         gpr,
         st,
         mem,
-        imm
+        imm,
+        xmm0 // MOVSS XMM0,m32 only: a float return value
     };
     struct Operand
     {
@@ -251,6 +259,7 @@ class AsmProcedure
         bool al_unknown = false; // AL holds exception flags that are not modelled
         bool lenient_status = false; // Session: unmodelled C1/flags read as 0 instead of failing
         const Transcendentals *transcendentals = nullptr;
+        std::uint32_t xmm0 = 0; // low DWORD
         alignas(16) std::array<std::uint8_t, 1024> frame{};
     };
     std::vector<Instruction> code_;
@@ -400,6 +409,8 @@ class AsmProcedure
         Operand o;
         if (t.empty())
             return o;
+        if (t == "xmm0")
+            return o.kind = Kind::xmm0, o;
         if (t == "st")
             return o.kind = Kind::st, o;
         if (t.starts_with("st(") && t.size() == 5 && t[4] == ')')
@@ -775,6 +786,12 @@ class AsmProcedure
             set_zf(r, width);
             s.cf_known = false;
             write_int(s, i, i.a, r);
+        }
+        else if (op == "movss")
+        {
+            if (i.a.kind != Kind::xmm0 || i.b.kind != Kind::mem || i.b.width != 4)
+                fail(i, "only MOVSS XMM0,DWORD PTR [m] is modelled");
+            s.xmm0 = static_cast<std::uint32_t>(read_int(s, i, i.b));
         }
         else if (op == "neg")
         {
