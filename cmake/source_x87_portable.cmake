@@ -31,4 +31,16 @@ function(sgn_x87_portable name)
 endfunction()
 
 sgn_x87_portable(source_sprite_packet)
-sgn_x87_portable(source_part_vertices)
+
+# The R19 world leaves (include/sgn/detail/world_vertex_kernels.hpp) already replace
+# source_part_vertices / source_track_vertices and the dot/ftol/point lighting leaves in
+# the default build; their .asm stay as the SGN_WORLD_X87_REFERENCE reference. Test the
+# header against that reference instead of adding a second translation.
+if(BUILD_TESTING)
+  add_executable(world_vertex_kernels_x87_tests tests/world_vertex_kernels_x87_tests.cpp)
+  target_link_libraries(world_vertex_kernels_x87_tests PRIVATE project_options)
+  add_test(NAME world_vertex_kernels_x87_contracts COMMAND world_vertex_kernels_x87_tests
+           "${CMAKE_SOURCE_DIR}/src/source_part_vertices_x64.asm" "${CMAKE_SOURCE_DIR}/src/source_track_vertices_x64.asm"
+           "${CMAKE_SOURCE_DIR}/src/source_world_lighting_x64.asm")
+endif()
+sgn_x87_portable(source_world_lighting)

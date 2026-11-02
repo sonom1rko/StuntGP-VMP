@@ -9,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // NEW test support (porting macOS/Linux, Fase 2): shared input families and the
 // bit comparison used by the differential tests of the src/*_x64.asm ports.
@@ -20,22 +21,45 @@ namespace sgn::test::x87
 // exponents 60 bits apart, so equal products of opposite sign cancel exactly
 // next to terms more than 53 bits smaller; that exposes summation order, which
 // random inputs almost never do once a sum is rounded to binary32.
+// boundary: the constants a branch compares with (added per test with
+// add_boundary), their neighbours one ulp apart, and 0, -0, +-1, +-inf and NaN,
+// so that equality and unordered branches really run. The only NaN used is the
+// host's default NaN (the one inf-inf generates): when two NaN operands meet,
+// which one propagates depends on the hardware and on the operand order the
+// compiler picks for commutative operations, so distinct NaN inputs would make
+// even integers derived from NaN sign bits (clip masks) compiler-dependent. On
+// x86 that NaN is 0xFFC00000, the x87 indefinite, so Windows compares exactly.
 enum class Family
 {
     typical,
     finite_bits,
     signed_zero,
     infinite,
-    cancelling
+    cancelling,
+    boundary
 };
-inline constexpr std::initializer_list<Family> all_families{Family::typical, Family::finite_bits, Family::signed_zero,
-                                                           Family::infinite, Family::cancelling};
+inline constexpr std::initializer_list<Family> all_families{Family::typical,  Family::finite_bits,
+                                                           Family::signed_zero, Family::infinite,
+                                                           Family::cancelling, Family::boundary};
 class Inputs
 {
     std::mt19937_64 bits_;
+    std::vector<float> boundary_{0.0f, -0.0f, 1.0f, -1.0f, INFINITY, -INFINITY, host_default_nan()};
 
   public:
     explicit Inputs(std::uint64_t seed) : bits_(seed) {}
+    static float host_default_nan()
+    {
+        volatile float infinity = INFINITY;
+        return infinity - infinity;
+    }
+    // A branch constant of the procedure under test, with its binary32 neighbours.
+    void add_boundary(float value)
+    {
+        boundary_.push_back(value);
+        boundary_.push_back(std::nextafter(value, INFINITY));
+        boundary_.push_back(std::nextafter(value, -INFINITY));
+    }
     std::uint64_t next() { return bits_(); }
     float draw(Family family)
     {
@@ -62,6 +86,7 @@ class Inputs
             const float value = std::ldexp(mantissa, 30 * (static_cast<int>(bits_() % 3) - 1));
             return bits_() % 2 ? value : -value;
         }
+        case Family::boundary: return boundary_[bits_() % boundary_.size()];
         }
         return 0.0f;
     }
@@ -80,6 +105,24 @@ struct Tally
     void compare(std::span<const std::uint8_t> expected, std::span<const std::uint8_t> actual,
                  std::initializer_list<unsigned> float_words, const char *what)
     {
+        compare_words(expected, actual, [&](unsigned k) {
+            for (const auto w : float_words)
+                if (w == k)
+                    return true;
+            return false;
+        }, what);
+    }
+    // Same, with every word NaN-aware (images where any word may hold a float).
+    template <class T> void compare_all_float(const T &expected, const T &actual, const char *what)
+    {
+        compare_words(std::span(reinterpret_cast<const std::uint8_t *>(&expected), sizeof expected),
+                      std::span(reinterpret_cast<const std::uint8_t *>(&actual), sizeof actual),
+                      [](unsigned) { return true; }, what);
+    }
+    template <class IsFloat>
+    void compare_words(std::span<const std::uint8_t> expected, std::span<const std::uint8_t> actual, IsFloat is_float_word,
+                       const char *what)
+    {
         if (expected.size() != actual.size() || expected.size() % 4)
             throw std::logic_error("compare: image sizes");
         bool nan = false;
@@ -88,10 +131,7 @@ struct Tally
             std::uint32_t e, a;
             std::memcpy(&e, expected.data() + 4 * k, 4);
             std::memcpy(&a, actual.data() + 4 * k, 4);
-            bool is_float = false;
-            for (const auto w : float_words)
-                is_float |= w == k;
-            if (is_float && std::isnan(std::bit_cast<float>(e)) && std::isnan(std::bit_cast<float>(a)))
+            if (is_float_word(k) && std::isnan(std::bit_cast<float>(e)) && std::isnan(std::bit_cast<float>(a)))
             {
                 nan = true;
                 nan_payload_differences += e != a;
