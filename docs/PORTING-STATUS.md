@@ -1,7 +1,7 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 0 (baseline) completata**. Nessun sorgente, test o file CMake è stato modificato.
-Branch: `port/macos-linux`, basato sul commit `297d321` (import iniziale; prima il progetto non era sotto git).
+Ultimo aggiornamento: 2 novembre 2026, **Fase 1 in corso**. I passi 1.1–1.6 sono fatti; il passo D (`race_session` fuori da Windows) aspetta una decisione.
+Branch: `port/macos-linux`. Commit di base `297d321` (sorgenti originali), baseline Fase 0 in `ab4fcd5`.
 
 ## Come riprodurre
 
@@ -12,35 +12,45 @@ docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src sgn-linux:arm64 to
 docker run --rm --platform linux/arm64 -v "$PWD":/src -w /src sgn-linux:arm64 tools/porting/linux-baseline.sh clang build-clang-aarch64
 # macOS nativo (Apple Clang)
 tools/porting/linux-baseline.sh apple build-appleclang-arm64
-# causa radice degli artefatti non prodotti
-python3 tools/porting/blocked_targets.py build-gcc-aarch64
+# ricompilazione incrementale + ctest, riepilogo, causa radice dei target bloccati
+tools/porting/rebuild.sh build-appleclang-arm64
+tools/porting/summary.sh build-appleclang-arm64
+python3 tools/porting/blocked_targets.py build-appleclang-arm64
 ```
 
-Lo script esegue `cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug`, `ninja -k 0` e `ctest --output-on-failure`; i log vanno in `<build>/porting-logs/`.
+## Riepilogo per configurazione (build da zero)
 
-## Riepilogo per configurazione
-
-| Configurazione | Compilatore | Comandi falliti | Oggetti compilati | Warning | Artefatti prodotti (lib+exe) | ctest |
+| Configurazione | Fase | Comandi falliti | Oggetti compilati | Warning | Artefatti prodotti | ctest |
 |---|---|---|---|---|---|---|
-| Linux aarch64 | GCC 14.2 | 20 | 289/295 | 96 | 104/242 | 7 ok / 21 ko |
-| Linux aarch64 | Clang 18 | 20 | 289/295 | 0 | 104/242 | 7 ok / 21 ko |
-| Linux x86-64 (emulato) | GCC 14.2 | 20 | 289/295 | 100 | 104/242 | 7 ok / 21 ko |
-| Linux x86-64 (emulato) | Clang 18 | 20 | 289/295 | 0 | 104/242 | 7 ok / 21 ko |
-| macOS arm64 | Apple Clang 21 | 27 | 287/295 | 5 | 143/242 | 7 ok / 21 ko |
+| Linux aarch64 GCC 14 | 0 | 20 | 289/295 | 96 | 104/242 | 7 ok, 21 ko |
+| | **1** | **8** | **307/309** | 96 | **241/249** | **13 ok, 2 ko, 14 saltati (dati)** |
+| Linux aarch64 Clang 18 | 0 | 20 | 289/295 | 0 | 104/242 | 7 ok, 21 ko |
+| | **1** | **8** | **307/309** | 0 | **241/249** | **13 ok, 2 ko, 14 saltati** |
+| Linux x86-64 GCC 14 | 0 | 20 | 289/295 | 100 | 104/242 | 7 ok, 21 ko |
+| | **1** | **8** | **307/309** | 102¹ | **241/249** | **13 ok, 2 ko, 14 saltati** |
+| Linux x86-64 Clang 18 | 0 | 20 | 289/295 | 0 | 104/242 | 7 ok, 21 ko |
+| | **1** | **8** | **307/309** | 0 | **241/249** | **13 ok, 2 ko, 14 saltati** |
+| macOS arm64 Apple Clang 21 | 0 | 27 | 287/295 | 5 | 143/242 | 7 ok, 21 ko |
+| | **1** | **8** | **307/309** | 12¹ | **241/249** | **13 ok, 2 ko, 14 saltati** |
 
-- Su Linux le quattro configurazioni hanno **gli stessi** errori e gli stessi test.
-- Fuori da Windows CMake registra solo **28 test su 256** (`add_test` in tutto il progetto) e 242 artefatti su 565 (341 librerie + 224 eseguibili). Il resto sta nel blocco `if(WIN32 AND SGN_BUILD_RUNTIME)`.
-- L'output dei 7 test verdi è **identico byte per byte** su tutte e 5 le configurazioni. Attenzione: questi test stampano solo un riepilogo, non tracce numeriche. Non sono una prova di bit-esattezza; per quella servono i corpus oracle in `evidence/`.
+¹ Nessun nuovo warning del compilatore; le differenze vengono dal linker:
+- GNU ld segnala rilocazioni accanto al simbolo `DecodedTrackSplines` mancante (punto D);
+- ld64 dice `ignoring duplicate libraries` per il ciclo statico dichiarato in 1.5. È atteso: ld64 non ha bisogno della ripetizione che serve a GNU ld.
 
-## Correzioni ai "fatti già verificati" del CLAUDE.md
+Ora le 5 configurazioni hanno **gli stessi** errori e gli stessi esiti dei test. "Saltati" = `Not Run (Disabled)` per `data/retail` mancante (vedi 1.6). Il totale passa da 28 a 29 test perché in 1.4 è stato aggiunto `persistence_source_transport_contracts`.
 
-- I file `*_x64.asm` in `src/` sono **51**, non 52. Con `tests/source_viewport_test_seed.asm` il totale è 52.
-- Nel C++ non c'è **nessun** `long double`. Le 136 occorrenze di "x87" sono commenti e nomi che documentano dove l'originale tiene un valore nello stack x87. Il C++ rappresenta quegli intermedi in **binary64** (vedi il commento in `src/vehicle.cpp:12`). Solo l'assembly usa davvero l'FPU x87.
-- La correzione CMake precedente ha spostato nel blocco Windows anche dei `.cmake` che dicono di essere inclusi **dopo** quel blocco. Questo nasconde dichiarazioni portabili (vedi causa C).
+## Cosa è cambiato nella Fase 1 (un commit per passo)
 
-## Cause degli errori (raggruppate)
+| Passo | Commit | File | Perché | Effetto su Windows |
+|---|---|---|---|---|
+| 1.1 | `3d6e03c` | `src/model_resources.cpp`, `src/track_contact.cpp`, `src/retail_world_material_loading.cpp` | `std::uint64_t`, `std::size_t` e `unsigned long long` coincidono solo in LLP64 (vedi tabella sotto) | nessuno: su MSVC i tipi sono identici a prima |
+| 1.2 | `ba8a0c9` | `tests/oracle_corpus.cpp`, `tests/retail_time_trial_oracle.cpp` | `#include <algorithm>` esplicito (libc++ non lo include per transitività) | nessuno |
+| 1.3 | `0ef3fc6` | `cmake/portable_host_wiring.cmake`, `src/host_frame_trace_null.cpp`, `src/host_profiler.cpp` | sorgenti portabili che entrano nelle librerie portabili solo tramite il blocco Windows | il file `.cmake` fa `return()` se il blocco Windows è attivo; in `host_profiler.cpp` il ramo Windows è testualmente identico |
+| 1.4 | `88b7585` | `include/sgn/platform/win32_error.hpp`, `src/platform/win32_error_posix.cpp`, `src/persistence_file_service.cpp`, `tests/persistence_host_tests.cpp`, nuovo `tests/persistence_source_transport_tests.cpp` | persistenza su POSIX | codice Win32 testualmente identico sotto `#ifdef _WIN32`; nel test cambiano solo le chiamate di preparazione |
+| 1.5 | `7a83f98` | `cmake/portable_host_wiring.cmake` | cablaggio per il caricamento dei materiali | nessuno (stesso `return()`) |
+| 1.6 | `82b8521` | `cmake/missing_data_tests.cmake` | regola 2: test che richiedono dati assenti → `DISABLED` | con i dati presenti nulla cambia |
 
-### A. Larghezza dei tipi interi a 64 bit (LLP64 e LP64)
+Tabella dei tipi (motivo del passo 1.1):
 
 | | `std::uint64_t` | `std::size_t` | `328ull` |
 |---|---|---|---|
@@ -48,113 +58,104 @@ Lo script esegue `cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug`, `ninja -k 0` e `ctes
 | Linux 64 bit (LP64) | `unsigned long` | `unsigned long` | `unsigned long long` |
 | macOS 64 bit (LP64) | `unsigned long long` | `unsigned long` | `unsigned long long` |
 
-Su Windows i tre tipi coincidono; sulle altre piattaforme no, e **le coppie che divergono sono diverse su Linux e su macOS**:
+### Dettagli sulla persistenza (1.4), la parte semanticamente delicata
 
-- `src/model_resources.cpp:34,53,54`: `auto a = 328ull + …, b = std::uint64_t(…)` (fallisce su Linux). **Blocca 68 artefatti.**
-- `src/track_contact.cpp:403`: `std::min(size_t, unsigned long long)` (fallisce su Linux e su macOS). **Blocca 65 artefatti.**
-- `src/retail_world_material_loading.cpp:94`: `auto count = std::uint64_t(…), start = std::size_t(…)` (fallisce solo su macOS). Blocca 9 artefatti.
+`4699D7` (`source_crt_map_os_error_4699d7`, la ricostruzione di `_dosmaperr`) riceve **codici Win32** e li converte nell'`errno` della CRT emulata. Su POSIX quindi:
 
-Tutte le occorrenze sono valori a 64 bit senza segno: renderli dello stesso tipo non cambia i valori calcolati.
+- Il nuovo strato `sgn::platform::win32_error_from_errno` traduce `errno` nel codice che la chiamata Win32 equivalente riporterebbe. `ENOENT` diventa `ERROR_PATH_NOT_FOUND` (3) perché i chiamanti sono operazioni su directory. L'unica scelta arbitraria è il caso `default`, che diventa `ERROR_IO_DEVICE` (1117).
+- `source_card_used_bytes` riporta `ERROR_NO_MORE_FILES` (18) alla fine di **ogni** enumerazione riuscita, esattamente come `FindNextFileW`, e il sorgente lo riceve.
+- La politica del nuovo host resta la stessa:
+  - i symlink prendono il posto dei reparse point;
+  - `CREATE_NEW` diventa `O_EXCL`;
+  - `FlushFileBuffers` diventa `fsync`, oppure `F_FULLFSYNC` su macOS, perché lì `fsync` si ferma alla cache del disco;
+  - `MoveFileExW(WRITE_THROUGH)` diventa `rename` + `fsync` della directory;
+  - un file di destinazione in sola lettura **non** viene sostituito, come con `MoveFileExW`. `rename` da solo lo sostituirebbe, quindi controllo i bit di permesso e non uso `access()`, che con root dice sempre sì.
+- `source_replay_native_path` su POSIX restituisce i byte del percorso nativo più NUL. Non c'è code page, quindi niente conversione con perdita.
+- Il nuovo test `persistence_source_transport_contracts` verifica:
+  - i codici 3, 183 e 18;
+  - la somma delle dimensioni senza ricorsione;
+  - il percorso nativo.
 
-### B. Header Windows in librerie portabili
+  Le attese sono i risultati dell'API Win32, quindi **lo stesso test controlla Windows** (vedi in fondo).
+- Nel test `persistence_host_tests`, su POSIX la cartella temporanea è quella canonica. Su macOS `TMPDIR` sta sotto il symlink di sistema `/var → /private/var`, che la politica rifiuta giustamente come antenato.
 
-- `src/persistence_file_service.cpp` (`retail_persistence`, fuori dal blocco Windows). Usa `CreateFileW`/`MoveFileExW`/`FindFirstFileW`, percorsi `wchar_t`, `GetACP`/`WideCharToMultiByte`. **Blocca 13 artefatti** (tutti i test `retail_frontend_*`).
-  - Nella Fase 1 serve attenzione: `report_os_error(GetLastError())` passa **codici d'errore Win32 alla logica di gioco**. Su POSIX bisognerà tradurre `errno` nel codice Win32 equivalente, altrimenti il comportamento cambia. Su POSIX `path::value_type` è `char`, quindi anche le conversioni del percorso cambiano (verificato con una build di prova).
-- `tests/persistence_host_tests.cpp` usa `windows.h` (symlink, attributi, `GetTickCount64`).
+## Cause aperte
 
-### C. Cablaggio CMake: sorgenti portabili aggiunti solo nel blocco Windows
+### D. IA/spline → `race_session` (aspetta una decisione)
 
-| Simbolo mancante | Usato da (portabile) | Definito in | Dove viene aggiunto oggi |
-|---|---|---|---|
-| `host_load_timeline::*` | `src/assets.cpp` (`retail_assets`) | `src/host_load_timeline.cpp` (già con `#ifdef _WIN32`) | `cmake/host_texture_upscale.cmake`, dentro il blocco |
-| `host_profile::*` | `src/source_allocation_bank.cpp` | `src/host_profiler.cpp` | target `host_profiler`, dentro il blocco |
-| `DecodedTrackSplines` vtable, `resolve_ai_routes`, `resolve_spline` | test IA, `retail_ai_automatic` | `src/decoded_track_splines.cpp`, `src/spline_resolution.cpp` | `cmake/native_tick_splines.cmake` (richiede `race_session`) |
-| `SourceAllocationBank::*`, `SourcePmdTrackView::collision_*` | `src/track_contact.cpp` | `source_allocation_bank`, `source_pmd_model` | `cmake/source_track_collision.cmake`, che va incluso *dopo* il blocco ma ora sta dentro |
+`retail_ai_automatic` → `track_spline_resolution` (`src/spline_resolution.cpp`) → `RaceSessionPlatform`. È un ciclo voluto, e `race_session` esiste solo su Windows. Blocca:
+- `vehicle_ai_automatic_tests` e `_oracle`;
+- `contact_rail_oracle`, `contact_ai_stunts_oracle`, `vehicle_tick_routes_oracle`;
+- e, mascherato dal `DISABLED` per i dati, `vehicle_ai_automatic_contracts`.
 
-Ci sono 125 `include(cmake/…)` dentro il blocco Windows (righe 690–921 di `CMakeLists.txt`):
-- 83 richiedono davvero Windows (`FATAL_ERROR` o `enable_language(ASM_MASM)`);
-- 4 si proteggono già da soli con `if(TARGET race_session)` e possono uscire dal blocco: `session_effect_resources`, `source_application_literals`, `source_track_collision`, `wide_3d`;
-- 38 vanno esaminati uno per uno.
+Cosa ho verificato:
+- `race_session` ha 59 sorgenti C++: **54 compilano già su Linux** (controllo sintattico GCC 14);
+- i 5 che non compilano sono D3D12 (`source_renderer_bootstrap`, `source_renderer_reset`, `source_d3d12_device_production`), WinMM (`source_music_period_winmm`) e x87/`<intrin.h>` (`source_race_ring_render`);
+- `race_session` include 10 `.asm` (52 funzioni `extern "C"`) e dipende da `platform_audio` (XAudio2).
 
-Nota: MSVC trova i simboli anche quando una libreria non dichiara le sue dipendenze, purché qualche altro target porti la libreria nella riga di link. GNU ld è sensibile all'ordine e lo fa emergere.
+Proposta: fuori da Windows `race_session` = i 54 sorgenti portabili + un'implementazione di `platform_audio` senza dispositivo.
+- In quella implementazione `create_source_default_device` fallisce come `DirectSoundCreate` senza driver.
+- Il gioco ha già il percorso ricostruito per questo caso (`source_cold_audio.cpp`, uscita `0x462146`), quindi entrerebbe nel **suo** ramo "senza audio" senza inventare nulla.
+- I simboli dell'assembly restano mancanti fino alla Fase 2: un eseguibile che li usa non si collegherà ancora.
 
-### D. Dipendenza architetturale: IA → spline → `race_session`
+### F. Test rimasti indietro rispetto ai sorgenti (probabilmente rotti anche su Windows)
 
-`retail_ai_automatic` → `track_spline_resolution` → `race_session` è un ciclo voluto tra librerie statiche (vedi `cmake/native_tick_splines.cmake`). Quindi la logica IA, che è portabile, non si collega senza `race_session`. Però:
-- i sorgenti di `race_session` **non includono nessun header Windows**;
-- il legame con Windows passa da `platform_audio` (XAudio2, `winmm`), che ha già un header pulito in stile pimpl (`include/sgn/platform_audio.hpp`), e dagli 8 file `.asm` aggiunti a `race_session`.
+| Test | Dove | Perché non può passare con nessun compilatore |
+|---|---|---|
+| `contact_solver_oracle` (non compila) | `tests/contact_sphere_cast_fixture.hpp:16` | la lambda accetta `std::optional<uint32_t>&`, ma i campi sono `ContactGeometryPointer` |
+| `vehicle_presentation_frame_tests` (non compila) | `tests/vehicle_presentation_source_image.hpp:32` | `static_assert(is_trivially_copyable)` su tipi che contengono `std::weak_ptr` |
+| `retail_frontend_navigation_initialization_contracts` | test, riga 54 | si aspetta che `0x5ff3e7` venga rifiutato, ma `selection_time_scratch` copre `0x5FF3A8..0x5FF3E7` (`retail_frontend_state.hpp:469`) |
+| `retail_frontend_initialization_contracts` | test, riga 306 | si aspetta che `0x5df414` venga rifiutato, ma appartiene a `background_text_5df414` (`retail_frontend_state.cpp:131`) |
 
-Rendere `race_session` compilabile fuori da Windows è il passo che sblocca più cose.
+Le ultime due le ho identificate compilando una copia del test con una stampa diagnostica. Il codice che decide è indipendente dalla piattaforma. Non le ho modificate (regola 2).
 
-### E. libc++ (macOS): include transitivi
+### G. Assembly (Fase 2)
 
-`std::sort` e `std::binary_search` senza `#include <algorithm>`: `tests/retail_time_trial_oracle.cpp:110,113`, `tests/oracle_corpus.cpp:11`. MSVC STL e libstdc++ lo includono indirettamente, libc++ no.
+Il primo simbolo assembly ora emerge al link: `world_frame_producer_tests` ha bisogno di `sgn_source_sprite_vertex_4346cd` e `sgn_source_sprite_cross_43462f` (`src/source_sprite_packet_x64.asm`, in `retail_lighting`). È il candidato naturale per fissare il metodo della Fase 2. Restano 50 altri `.asm`, tutti in target solo-Windows.
 
-### F. Test non allineati ai sorgenti (probabilmente rotti anche su Windows)
+### Warning (in ordine, nessuno blocca)
 
-- `contact_solver_oracle` (`tests/contact_sphere_cast_fixture.hpp:16`): la lambda accetta `std::optional<uint32_t>&`, ma i campi ora sono `ContactGeometryPointer`.
-- `vehicle_presentation_frame_tests` (`tests/vehicle_presentation_source_image.hpp:32`, `vehicle_presentation_frame_state.hpp:83`): `static_assert(is_trivially_copyable)` su `SourceOwnedField`/`SourceOwnedArray`. Questi tipi contengono `SourceWorldBufferBinding`, che ha un `std::weak_ptr`, quindi non sono *trivially copyable* su nessuna implementazione.
-
-Non vanno corretti per farli passare: **da confermare su Windows** (vedi in fondo).
-
-### G. Assembly
-
-- Il progetto dichiara solo `LANGUAGES CXX`. Fuori da Windows un `.asm` in un target viene **ignorato in silenzio** (non compare in `build.ninja`) e l'errore emerge solo al link.
-- Oggi l'unico `.asm` fuori dal blocco Windows è `src/source_sprite_packet_x64.asm` (114 righe) in `retail_lighting` (`CMakeLists.txt:375`). Nessun eseguibile fuori da Windows lo collega ancora, quindi non dà ancora errore.
-- Gli altri 50 sono in target solo-Windows. Il più piccolo ha 12 righe (`source_menu_option_fild_x64.asm`), il più grande 817 (`source_score_popup_update_x64.asm`). 8 sono collegati a `race_session`, 3 a `source_music_runtime`. L'elenco completo, ordinato per dimensione e con il target, verrà messo qui all'inizio della Fase 2.
-
-### H. Dati mancanti
-
-`data/retail` ed `evidence/` non ci sono. 15 dei 28 test registrati ricevono `data/retail/...` come argomento. Oggi `retail_vehicle_anchors_contracts` fallisce per questo motivo ("cannot open PMD"). Gli altri non vengono eseguiti perché il loro eseguibile non è stato costruito. Gli oracle (`*_oracle`) non sono registrati come test; leggono corpus da `evidence/`.
-
-### I. Warning (in ordine, nessuno blocca)
-
-- GCC: `-Wmisleading-indentation` 57, `-Wclass-memaccess` 35, `-Wrange-loop-construct` 3, `-Wdangling-reference` 1.
+- GCC: `-Wmisleading-indentation` 57, `-Wclass-memaccess` 35, `-Wrange-loop-construct` 3, `-Wdangling-reference` 1. Sono tutti in file che non ho toccato.
+- Apple Clang: 5 `-Wnontrivial-memcall`, nel test F `vehicle_presentation_*`.
 - Clang 18: 0.
-- Apple Clang: 5 `-Wnontrivial-memcall`, tutti nel test di causa F.
+
+Non li ho corretti in massa (regola 7: niente diff rumorosi su file non toccati).
 
 ## Numerica e piattaforma: cose già verificate
 
-- `-ffp-contract=off` è presente in **tutte** le 295 unità di compilazione (controllato in `build.ninja` su Linux aarch64 e su macOS). È essenziale su arm64, dove l'FMA esiste sempre e il compilatore lo userebbe per contrarre `a*b+c`.
-- `long double`: 80 bit su Linux x86-64, **128 bit (quad, emulato via software)** su Linux aarch64, 64 bit su macOS arm64. Il C++ non lo usa, quindi oggi non conta. Conterà per i sostituti C++ dell'assembly x87 (Fase 2).
-- Codice x86-specifico in header "portabili":
-  - `include/sgn/detail/pass_parallel.hpp` usa `_mm_getcsr`/`_mm_setcsr` per propagare lo stato FP (MXCSR) ai thread di lavoro. Su arm64 l'equivalente sono FPCR/FPSR.
-  - `include/sgn/source_ring_x87.hpp` include `<intrin.h>`.
-  - Entrambi oggi sono usati solo nel blocco Windows.
-
-## Stato dei test (Linux, uguale su GCC/Clang e su x86-64/aarch64)
-
-| Test | Esito | Motivo |
-|---|---|---|
-| vehicle_replay_contracts, qualification_timing, vehicle_ai_contracts, retail_spline_contracts, retail_level_contracts, retail_vehicle_strip_contracts, campaign_data_host_bounds | ✅ | — |
-| retail_vehicle_anchors_contracts | ❌ | dati mancanti (`data/retail/meshdata/car1.PMD`) |
-| pcm_wave_catalog, vehicle_contracts, core_contracts, platform_contracts, pmd_rig_assets, retail_vehicle_load_contracts, retail_level_selection_contracts, all_retail_assets | non eseguito | link: `host_load_timeline` (C); poi dati mancanti (tranne core_contracts e platform_contracts) |
-| vehicle_ai_automatic_contracts | non eseguito | link: `DecodedTrackSplines` (C/D); poi dati mancanti |
-| scene_resource_ownership, model_anchor_adapter_contracts, model_resource_ownership | non eseguito | `model_resources.cpp` (A); poi dati mancanti |
-| retail_vehicle_storage_ownership, all_track_collision_data, track7_parallel_edge_witness | non eseguito | `track_contact.cpp` (A); poi dati mancanti |
-| retail_frontend_{initialization,descriptors,clip,navigation_initialization}_contracts, persistence_host_contracts | non eseguito | `persistence_file_service.cpp` (B) |
-
-Build di prova (worktree usa-e-getta, scartato) con A e C sbloccati alla buona e un finto `windows.h`: i test verdi passano da 7 a 9. Lo strato successivo di errori è fatto di simboli mancanti di tipo C e del porting vero di `persistence_file_service.cpp`. Non è emerso nessun nuovo tipo di problema.
+- Nel C++ non c'è nessun `long double`. Gli intermedi x87 dell'originale sono rappresentati in binary64 (`src/vehicle.cpp:12`); solo l'assembly usa l'FPU x87.
+- `-ffp-contract=off` è presente in tutte le unità di compilazione. È essenziale su arm64, dove l'FMA esiste sempre.
+- `long double` è a 80 bit su Linux x86-64, a 128 bit (software) su Linux aarch64, a 64 bit su macOS arm64. Conterà per i sostituti dell'assembly x87.
+- `include/sgn/detail/pass_parallel.hpp` (MXCSR, `_mm_getcsr`) e `include/sgn/source_ring_x87.hpp` (`<intrin.h>`) sono specifici di x86. Oggi sono usati solo nel blocco Windows.
 
 ## Blocchi ancora solo-Windows
 
-D3D12 (`renderer`, `polygon_d3d12`, `material_d3d12`, `host_*_d3d12`, `gpu_world_d3d12`), XAudio2/DirectSound/winmm (`platform_audio*`, `source_music_*`), DirectInput e force feedback (`menu_directinput_*`, `source_force_feedback`), Win32 finestra/tempo (`main.cpp`, `source_host_*_win32`, `source_outer_counter_win32`), CRT nativa e numerica x87 (`source_native_crt`, `source_numeric_win64`, `source_viewport_win64`), 51 file MASM.
+- D3D12 (`renderer`, `polygon_d3d12`, `material_d3d12`, `host_*_d3d12`, `gpu_world_d3d12`);
+- XAudio2, DirectSound e WinMM (`platform_audio*`, `source_music_*`);
+- DirectInput e force feedback;
+- finestra e tempo Win32 (`main.cpp`, `source_host_*_win32`, `source_outer_counter_win32`);
+- CRT nativa e numerica x87 (`source_native_crt`, `source_numeric_win64`, `source_viewport_win64`);
+- `race_session` (punto D);
+- 51 file MASM.
 
 ## Decisioni prese
 
-1. Il progetto è stato messo sotto git (commit di base con i sorgenti originali) e il lavoro si svolge sul branch `port/macos-linux`. `.gitignore` esclude `cmake-build-*/`, `build*/`, `out/`, `.idea/`, `.DS_Store`.
-2. La baseline Linux gira in Docker (Ubuntu 24.04: GCC 14, Clang 18), sia aarch64 nativo sia x86-64 emulato. Lo strumento sta in `tools/porting/` e non è una dipendenza del progetto.
-3. La baseline include anche macOS arm64 nativo (Apple Clang 21), perché il lavoro gira sul Mac dell'utente.
-
-## Ordine proposto per la Fase 1
-
-1. A: allineare i tipi a 64 bit in 3 file. Sblocca circa 130 artefatti; nessun effetto su Windows, dove i tipi coincidono già.
-2. E: aggiungere `#include <algorithm>` ai 2 test.
-3. C: portare fuori dal blocco Windows `host_load_timeline.cpp`, `host_profiler`, `source_track_collision.cmake` e gli altri `.cmake` che si proteggono da soli, senza toccare il ramo MSVC.
-4. B: strato `platform/` per i file (scrittura atomica, enumerazione, codici d'errore in stile Win32) e `persistence_file_service.cpp`.
-5. D: separare `platform_audio` da `race_session` (backend nullo fuori da Windows fino alla Fase 3).
+1. Git: commit di base con i sorgenti originali, lavoro sul branch `port/macos-linux`.
+2. Toolchain di riferimento: Docker Ubuntu 24.04 (GCC 14, Clang 18), aarch64 e x86-64, più macOS nativo.
+3. **Il percorso Windows resta identico** in questi modi:
+   - il cablaggio portabile sta in `cmake/portable_host_wiring.cmake`, che fa `return()` quando il blocco Windows runtime è attivo, così ordine dei sorgenti e righe di link MSVC non cambiano;
+   - nel codice si usa l'idioma `#ifdef _WIN32 … #else … #endif` già presente nel repo (`host_load_timeline.cpp`), con il ramo Windows testualmente invariato.
+4. Inizio dello strato `platform/` (`include/sgn/platform/`, `src/platform/`). Per ora contiene solo la traduzione `errno` → codice Win32.
+5. Frame trace (diagnostica R34) senza DXGI fuori da Windows: ogni hook resta no-op, come l'header documenta quando non c'è una Session.
+6. I test che richiedono dati assenti sono `DISABLED` e non esclusi, così restano visibili nel report.
 
 ## Da verificare su Windows (non posso farlo io)
 
-- Che `contact_solver_oracle` e `vehicle_presentation_frame_tests` **non compilino nemmeno con MSVC**. Se è così, sono test rimasti indietro e non problemi di porting.
-- Prima della Fase 1, una baseline `ctest` su Windows, per poter confrontare ogni passo.
+```bat
+cmake --build <build-windows> && ctest --test-dir <build-windows> --output-on-failure
+```
+
+- `persistence_source_transport_contracts` (nuovo): deve passare, perché conferma che i codici attesi (3, 183, 18) sono quelli dell'API Win32 reale.
+- `persistence_host_contracts`: deve continuare a passare (il test ora usa helper per la preparazione).
+- `contact_solver_oracle` e `vehicle_presentation_frame_tests` non dovrebbero compilare nemmeno con MSVC; `retail_frontend_initialization_contracts` e `retail_frontend_navigation_initialization_contracts` dovrebbero fallire anche lì.
+- Il gioco `StuntGP_NEW` deve compilare e partire come prima.
