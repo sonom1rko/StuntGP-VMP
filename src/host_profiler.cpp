@@ -148,6 +148,7 @@ struct State
     bool pending_ready{}, writer_started{};
     State()
     {
+#ifdef _WIN32
         char *value = nullptr;
         std::size_t size = 0;
         if (_dupenv_s(&value, &size, "SGN_PROFILE") == 0 && value)
@@ -155,6 +156,10 @@ struct State
             path = value;
             std::free(value);
         }
+#else
+        if (const char *value = std::getenv("SGN_PROFILE"))
+            path = value;
+#endif
         enabled = !path.empty();
         if (!enabled)
             return;
@@ -390,13 +395,21 @@ void writer_main(State *s)
             s->pending_ready = false;
         }
         std::FILE *file = nullptr;
+#ifdef _WIN32
         if (fopen_s(&file, s->path.c_str(), "w") == 0 && file)
+#else
+        if ((file = std::fopen(s->path.c_str(), "w")) != nullptr)
+#endif
         {
             std::fwrite(local.data(), 1, local.size(), file);
             std::fclose(file);
         }
         const auto history = s->path + ".history";
+#ifdef _WIN32
         if (fopen_s(&file, history.c_str(), "a") == 0 && file)
+#else
+        if ((file = std::fopen(history.c_str(), "a")) != nullptr)
+#endif
         {
             std::fwrite(local.data(), 1, local.size(), file);
             std::fputs("\n", file);
@@ -696,7 +709,16 @@ void transition(const char *what, const char *detail) noexcept
     }
     Transition t{now, what, {}};
     if (detail)
+    {
+#ifdef _WIN32
         strncpy_s(t.detail.data(), t.detail.size(), detail, _TRUNCATE);
+#else
+        // Same result as strncpy_s(_TRUNCATE): at most size-1 chars, then NUL.
+        const auto length = strnlen(detail, t.detail.size() - 1);
+        std::memcpy(t.detail.data(), detail, length);
+        t.detail[length] = '\0';
+#endif
+    }
     s.transitions.push_back(t); // reserved: no allocation
 }
 void info(const char *key, const char *text) noexcept
