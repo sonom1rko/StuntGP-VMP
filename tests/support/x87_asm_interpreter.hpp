@@ -126,14 +126,52 @@ class AsmProcedure
                 c = static_cast<char>(c - 'A' + 'a');
         return r;
     }
+    struct Register
+    {
+        unsigned index, width;
+    };
+    // General registers by name: 64-bit, 32-bit (eax, r8d), 16-bit (ax, r8w), 8-bit (al, r8b).
+    static Register reg(std::string_view name)
+    {
+        static constexpr std::array<std::string_view, 16> q{"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+                                                             "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+        static constexpr std::array<std::string_view, 8> d{"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+        static constexpr std::array<std::string_view, 8> w{"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"};
+        static constexpr std::array<std::string_view, 8> b{"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil"};
+        for (unsigned i = 0; i < 16; ++i)
+            if (q[i] == name)
+                return {i, 8};
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            if (d[i] == name)
+                return {i, 4};
+            if (w[i] == name)
+                return {i, 2};
+            if (b[i] == name)
+                return {i, 1};
+        }
+        if (name.size() >= 3 && name[0] == 'r' && name[1] >= '0' && name[1] <= '9')
+        {
+            const auto suffix = name.back();
+            const auto digits = suffix >= '0' && suffix <= '9' ? name.substr(1) : name.substr(1, name.size() - 2);
+            const auto n = static_cast<unsigned>(std::stoul(std::string(digits)));
+            if (n >= 8 && n <= 15)
+                switch (suffix)
+                {
+                case 'd': return {n, 4};
+                case 'w': return {n, 2};
+                case 'b': return {n, 1};
+                default: return {n, 8};
+                }
+        }
+        throw std::runtime_error("unknown register " + std::string(name));
+    }
     static unsigned reg_index(std::string_view name)
     {
-        static constexpr std::array<std::string_view, 16> names{"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
-                                                                "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
-        for (unsigned i = 0; i < names.size(); ++i)
-            if (names[i] == name)
-                return i;
-        throw std::runtime_error("unknown register " + std::string(name));
+        const auto r = reg(name);
+        if (r.width != 8)
+            throw std::runtime_error("address register must be 64-bit: " + std::string(name));
+        return r.index;
     }
     static Operand operand(std::string_view raw, unsigned line)
     {
@@ -152,6 +190,10 @@ class AsmProcedure
                 o.width = 4;
             else if (t.starts_with("qword ptr"))
                 o.width = 8;
+            else if (t.starts_with("word ptr"))
+                o.width = 2;
+            else if (t.starts_with("byte ptr"))
+                o.width = 1;
             else
                 throw std::runtime_error("line " + std::to_string(line) + ": unsized memory operand");
             auto inside = t.substr(bracket + 1, t.find(']') - bracket - 1);
@@ -163,7 +205,8 @@ class AsmProcedure
         }
         if (t.front() >= '0' && t.front() <= '9')
             return {Kind::imm, 0, 0, std::stoll(t, nullptr, 0)};
-        return {Kind::gpr, 0, reg_index(t), 0};
+        const auto r = reg(t);
+        return {Kind::gpr, r.width, r.index, 0};
     }
     static Instruction parse(std::string_view text, unsigned line)
     {
@@ -196,6 +239,37 @@ class AsmProcedure
         float v;
         std::memcpy(&v, address(s, m), 4);
         return v;
+    }
+    static std::uint64_t mask(unsigned width)
+    {
+        return width == 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (8 * width)) - 1;
+    }
+    static std::uint64_t read_int(const State &s, const Instruction &i, const Operand &o)
+    {
+        switch (o.kind)
+        {
+        case Kind::gpr: return s.gpr[o.reg] & mask(o.width);
+        case Kind::imm: return static_cast<std::uint64_t>(o.value);
+        case Kind::mem: {
+            std::uint64_t v = 0;
+            std::memcpy(&v, address(s, o), o.width); // little-endian host
+            return v;
+        }
+        default: fail(i, "unsupported integer operand");
+        }
+    }
+    // x86-64: a 32-bit register write clears bits 32..63; 8/16-bit writes keep the rest.
+    static void write_int(State &s, const Instruction &i, const Operand &o, std::uint64_t v)
+    {
+        if (o.kind == Kind::gpr)
+        {
+            auto &r = s.gpr[o.reg];
+            r = o.width >= 4 ? v & mask(o.width) : (r & ~mask(o.width)) | (v & mask(o.width));
+        }
+        else if (o.kind == Kind::mem)
+            std::memcpy(address(s, o), &v, o.width);
+        else
+            fail(i, "unsupported integer destination");
     }
     static double &st(State &s, const Instruction &i, unsigned k)
     {
@@ -237,17 +311,23 @@ class AsmProcedure
         const auto &op = i.op;
         if (op == "mov")
         {
-            if (i.a.kind != Kind::gpr)
-                fail(i, "MOV destination must be a 64-bit register");
-            if (i.b.kind == Kind::gpr)
-                s.gpr[i.a.reg] = s.gpr[i.b.reg];
-            else if (i.b.kind == Kind::mem && i.b.width == 8)
-                std::memcpy(&s.gpr[i.a.reg], address(s, i.b), 8);
-            else
-                fail(i, "unsupported MOV source");
+            if (i.a.kind != Kind::imm && i.b.kind != Kind::imm && i.a.width != i.b.width)
+                fail(i, "MOV operand widths differ");
+            write_int(s, i, i.a, read_int(s, i, i.b));
         }
-        else if ((op == "sub" || op == "add") && i.a.kind == Kind::gpr && i.b.kind == Kind::imm)
-            s.gpr[i.a.reg] += static_cast<std::uint64_t>(op == "sub" ? -i.b.value : i.b.value);
+        else if (op == "add" || op == "sub" || op == "and" || op == "or" || op == "xor" || op == "shr" || op == "shl")
+        {
+            const auto a = read_int(s, i, i.a), b = read_int(s, i, i.b);
+            std::uint64_t r = 0;
+            if (op == "add") r = a + b;
+            else if (op == "sub") r = a - b;
+            else if (op == "and") r = a & b;
+            else if (op == "or") r = a | b;
+            else if (op == "xor") r = a ^ b;
+            else if (op == "shr") r = a >> (b & (i.a.width == 8 ? 63 : 31));
+            else r = a << (b & (i.a.width == 8 ? 63 : 31));
+            write_int(s, i, i.a, r); // flags are not modelled: no branch reads them yet
+        }
         else if (op == "fld")
         {
             if (i.a.kind == Kind::st)
@@ -258,7 +338,7 @@ class AsmProcedure
             else
                 push(s, i, load(s, i, i.a));
         }
-        else if (op == "fstp")
+        else if (op == "fst" || op == "fstp")
         {
             if (i.a.kind == Kind::st)
                 st(s, i, i.a.reg) = st(s, i, 0);
@@ -268,9 +348,12 @@ class AsmProcedure
                 std::memcpy(address(s, i.a), &v, 4);
             }
             else
-                fail(i, "unsupported FSTP destination");
-            pop(s, i);
+                fail(i, "unsupported FST(P) destination");
+            if (op == "fstp")
+                pop(s, i);
         }
+        else if (op == "fchs")
+            st(s, i, 0) = -st(s, i, 0);
         else if (op == "fxch")
             std::swap(st(s, i, 0), st(s, i, i.a.kind == Kind::st ? i.a.reg : 1));
         else if (op == "fmul" || op == "fmulp")

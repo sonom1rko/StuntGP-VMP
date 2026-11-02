@@ -8,22 +8,27 @@ else()
   set(SGN_SOURCE_X64_ASM OFF)
 endif()
 
-# Translations are built everywhere, so Windows can compare them with the assembly.
-add_library(source_sprite_packet_portable STATIC src/source_sprite_packet_portable.cpp)
-target_link_libraries(source_sprite_packet_portable PUBLIC project_options)
-if(NOT SGN_SOURCE_X64_ASM)
-  target_compile_definitions(source_sprite_packet_portable PRIVATE SGN_PORTABLE_SOURCE_X64_ASM)
-endif()
-
-if(BUILD_TESTING)
-  # Differential test: C++ translation vs. the .asm text run by tests/support/x87_asm_interpreter.hpp,
-  # and on Windows x64 also vs. the real assembly.
-  add_executable(source_sprite_packet_portable_tests tests/source_sprite_packet_portable_tests.cpp)
-  target_link_libraries(source_sprite_packet_portable_tests PRIVATE source_sprite_packet_portable)
-  if(SGN_SOURCE_X64_ASM)
-    target_sources(source_sprite_packet_portable_tests PRIVATE src/source_sprite_packet_x64.asm)
-    target_compile_definitions(source_sprite_packet_portable_tests PRIVATE SGN_TEST_SOURCE_ASM)
+# sgn_x87_portable(<name>): library <name>_portable from src/<name>_portable.cpp,
+# built everywhere so Windows can compare it with the assembly. Without MASM it
+# also defines the extern "C" entry points of src/<name>_x64.asm. The
+# differential test tests/<name>_portable_tests.cpp runs against the .asm text
+# (tests/support/x87_asm_interpreter.hpp) and, on Windows x64, the real assembly.
+function(sgn_x87_portable name)
+  add_library(${name}_portable STATIC src/${name}_portable.cpp)
+  target_link_libraries(${name}_portable PUBLIC project_options)
+  if(NOT SGN_SOURCE_X64_ASM)
+    target_compile_definitions(${name}_portable PRIVATE SGN_PORTABLE_SOURCE_X64_ASM)
   endif()
-  add_test(NAME source_sprite_packet_portable_contracts
-           COMMAND source_sprite_packet_portable_tests "${CMAKE_SOURCE_DIR}/src/source_sprite_packet_x64.asm")
-endif()
+  if(BUILD_TESTING)
+    add_executable(${name}_portable_tests tests/${name}_portable_tests.cpp)
+    target_link_libraries(${name}_portable_tests PRIVATE ${name}_portable)
+    if(SGN_SOURCE_X64_ASM)
+      target_sources(${name}_portable_tests PRIVATE src/${name}_x64.asm)
+      target_compile_definitions(${name}_portable_tests PRIVATE SGN_TEST_SOURCE_ASM)
+    endif()
+    add_test(NAME ${name}_portable_contracts COMMAND ${name}_portable_tests "${CMAKE_SOURCE_DIR}/src/${name}_x64.asm")
+  endif()
+endfunction()
+
+sgn_x87_portable(source_sprite_packet)
+sgn_x87_portable(source_part_vertices)

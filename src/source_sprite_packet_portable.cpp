@@ -1,6 +1,5 @@
 #include "sgn/source_sprite_packet_portable.hpp"
-#include <cstdint>
-#include <cstring>
+#include "sgn/detail/x87_binary64.hpp"
 
 // Line comments name the x87 instruction of src/source_sprite_packet_x64.asm
 // that each operation reproduces. x87 values are binary64 (53-bit precision
@@ -11,20 +10,11 @@ namespace
 {
 double f32(const void *base, std::size_t offset) noexcept // FLD DWORD PTR [base+offset]
 {
-    float value;
-    std::memcpy(&value, static_cast<const std::uint8_t *>(base) + offset, sizeof value);
-    return value;
-}
-void store_f32(void *base, std::size_t offset, double value) noexcept // FSTP DWORD PTR [base+offset]
-{
-    const auto rounded = static_cast<float>(value);
-    std::memcpy(static_cast<std::uint8_t *>(base) + offset, &rounded, sizeof rounded);
+    return load_f32(base, offset);
 }
 const void *pointer(const void *inputs, std::size_t index) noexcept // MOV r64,QWORD PTR [r10+8*index]
 {
-    const void *value;
-    std::memcpy(&value, static_cast<const std::uint8_t *>(inputs) + 8 * index, sizeof value);
-    return value;
+    return load_pointer(inputs, 8 * index);
 }
 } // namespace
 void sprite_cross_43462f(const void *forward, const void *up, void *right) noexcept
