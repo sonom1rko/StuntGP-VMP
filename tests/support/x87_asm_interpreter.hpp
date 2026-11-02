@@ -828,7 +828,7 @@ class AsmProcedure
             write_int(s, i, i.a, s.control);
         else if (op == "fldcw")
             s.control = static_cast<std::uint16_t>(read_int(s, i, i.a));
-        else if (op == "fwait")
+        else if (op == "fwait" || op == "wait")
         {
         }
         else

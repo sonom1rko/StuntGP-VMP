@@ -180,6 +180,8 @@ target_sources(race_session PRIVATE src/host_wide_race_view.cpp)
 # race_session children whose assembly has a verified C++ form (Fase 2; tests
 # <name>_portable_contracts). Same sources as on Windows, translation instead of MASM.
 target_sources(race_session PRIVATE src/source_vehicle_draw_graph.cpp src/source_vehicle_strip_producer.cpp
-                                    src/source_race_scene_small_children.cpp src/source_scene_crt_power.cpp)
+                                    src/source_race_scene_small_children.cpp src/source_scene_crt_power.cpp
+                                    src/source_vehicle_update_dispatch.cpp)
 target_link_libraries(race_session PUBLIC source_vehicle_draw_graph_portable source_vehicle_strip_producer_portable
-                                          source_race_scene_small_children_portable source_scene_crt_power_portable)
+                                          source_race_scene_small_children_portable source_scene_crt_power_portable
+                                          source_vehicle_update_dispatch_portable)
