@@ -45,3 +45,21 @@ if(BUILD_TESTING)
 endif()
 sgn_x87_portable(source_world_lighting)
 sgn_x87_portable(source_vehicle_draw_graph)
+
+# Decision A (docs/PORTING-STATUS.md): x87 transcendentals become correctly rounded binary64
+# functions from third_party/core-math (MIT, unmodified subset). GCC/Clang only, so it is
+# built only where the MASM sources are not used.
+if(NOT SGN_SOURCE_X64_ASM)
+  enable_language(C)
+  add_library(core_math STATIC third_party/core-math/binary64/pow/pow.c third_party/core-math/binary64/sin/sin.c
+                               third_party/core-math/binary64/cos/cos.c)
+  set_target_properties(core_math PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
+  target_include_directories(core_math PRIVATE third_party/core-math/binary64/pow)
+  target_compile_options(core_math PRIVATE -ffp-contract=off -W -Wall) # upstream warning set
+  target_link_libraries(core_math PUBLIC m)
+  if(BUILD_TESTING)
+    add_executable(core_math_tests tests/core_math_tests.cpp)
+    target_link_libraries(core_math_tests PRIVATE project_options core_math)
+    add_test(NAME core_math_contracts COMMAND core_math_tests)
+  endif()
+endif()
