@@ -1,9 +1,9 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (278 artefatti su 280).
+Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (291 artefatti su 293).
 
-4 file assembly su 51 hanno una forma C++ verificata contro l'`.asm`:
-- 2 tradotti: `source_sprite_packet`, `source_world_lighting`;
+10 file assembly su 51 hanno una forma C++ verificata contro l'`.asm`:
+- 8 tradotti: `source_sprite_packet`, `source_world_lighting`, `source_vehicle_draw_graph`, `source_vehicle_strip_producer`, `source_race_scene_small_children`, `source_scene_crt_power` (con CORE-MATH), `source_vehicle_update_dispatch`, `source_impact_particle_update`;
 - 2 già tradotti dal progetto (kernel R19), ora verificati: `source_part_vertices`, `source_track_vertices`.
 
 Fase 1 completata (passi 1.1–1.7).
@@ -123,6 +123,8 @@ Tabella dei tipi (motivo del passo 1.1):
 | 2.6 | `source_vehicle_strip_producer_x64.asm` (206 righe) | `53e6e51` | 8 procedure delle scie; i byte di stato restituiti (AH) riproducono C0/C2/C3 e TOP. Collegato a `race_session` | 2.640.006 confronti, identici su macOS e Linux arm64/x86-64; casi diretti costruiti analiticamente. Mutazioni: 9 rilevate; **1 non rilevata**: riassociazione della somma di quadrati nella normalizzazione, perché 1 ulp della somma non raggiunge le uscite `float` senza input costruiti, che non ho trovato. Verificata solo per lettura |
 | 2.7 | `source_race_scene_small_children_x64.asm` (112 righe) | `efaf471` | Ambiente, cattura degli argomenti della POW (TBYTE esatti; control word `0x027F`, status word TOP 6), reciproco, raster gamma, curve. I valori a 80 bit trasportano sempre valori binary64: niente `float80` | 1.680.012 confronti; casi diretti sui limiti e casi "a cavallo" di un intero. Mutazioni: 7 rilevate, 2 equivalenti |
 | 2.8 | `source_scene_crt_power_x64.asm` (184 righe) | `59d3062` | POW `462BB0` ramo per ramo con gli stessi codici e siti; nucleo `fyl2x`/`f2xm1`/`fscale` → `cr_pow` (decisione A). Il record della chiamata è ora un tipo condiviso (`detail/source_scene_power_run.hpp`). Solo senza MASM | 68.825 record dei rami non trascendenti identici all'assembly interpretato; 49.043 record del nucleo verificati contro `cr_pow`. Mutazioni: 8 su 8 rilevate. **Non verificabile su Windows**: CORE-MATH non compila con MSVC, quindi lì manca il confronto con la `pow` x87 reale (servirebbe clang-cl) |
+| 2.9 | `source_vehicle_update_dispatch_x64.asm` (236 righe) | `a133a82` | 6 procedure (frizione, velocità ruote, ausiliario, confronto assoluto, ambience, posa). 4 sono esportate ma non usate dal C++: tradotte comunque. Collegato a `race_session` | 1.080.070 confronti. Mutazioni: 10 rilevate, 2 equivalenti, 1 **senza differenze osservabili** in una ricerca esaustiva su tutti i `float` positivi di `shift` (`1/(s·60)` contro `1/s/60`) |
+| 2.10 | `source_impact_particle_update_x64.asm` (255 righe) | `923048c` | 7 procedure delle particelle d'impatto, compreso il generatore casuale `463289`. `ProjectionOwners` spostato in `detail/source_impact_projection.hpp`. Collegato a `race_session` | 1.080.036 confronti; terne `float` costruite perché la somma di quadrati arrotondi esattamente al limite della gravità. Mutazioni: 7 rilevate, 2 equivalenti, 1 senza differenze osservabili su 2·10⁹ campioni (riassociazione di `screen_x`) |
 
 Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64). Nessuna regressione `ctest` su Linux arm64 GCC/Clang e macOS.
 
@@ -202,7 +204,8 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 
 Avanzamento al 2 novembre 2026:
 - `source_vehicle_draw_graph` (2.5) e `source_vehicle_strip_producer` (2.6) portati e collegati a `race_session` fuori da Windows;
-- `source_race_scene_small_children` (2.7) e `source_scene_crt_power` (2.8) portati e collegati a `race_session`. Ogni risultato normale della `pow` x87 ha 53 bit (è un `double` esatto), quindi non serve un `float80`;
+- `source_race_scene_small_children` (2.7), `source_scene_crt_power` (2.8), `source_vehicle_update_dispatch` (2.9) e `source_impact_particle_update` (2.10) portati e collegati a `race_session`. Ogni risultato normale della `pow` x87 ha 53 bit (è un `double` esatto), quindi non serve un `float80`;
+- restano in `race_session`: `source_race_hud_draw`, `source_race_ring_render` + `source_ring_x87`, `source_vehicle_draw_presentation`;
 - i numeri casuali dei test differiscono tra x86-64 e aarch64 (libstdc++ usa `long double` in `generate_canonical`). Ogni piattaforma confronta comunque in modo rigoroso sui propri input.
 
 Prossimo passo: i 10 `.asm` di `race_session` (pipeline di disegno della gara), dal più piccolo:
