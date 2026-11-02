@@ -128,7 +128,8 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
   - Motivo: l'x87 non arrotonda correttamente queste istruzioni, e Intel e AMD danno risultati diversi, quindi non esiste un unico "x87 vero" da riprodurre. Una funzione arrotondata correttamente dà lo stesso risultato su macOS, Linux e Windows. Può differire dall'x87 nell'ultimo bit a 80 bit, il che dopo l'arrotondamento a `float` emerge molto raramente.
   - Il test differenziale di quei file misurerà e riporterà queste differenze invece di fallire. Il confronto bit a bit resta rigoroso per tutto il resto.
   - File interessati: 7 di menu (`menu_widget_y`, `title_y`, `language_draw`, `records_draw`, `bmp_splash`, `selection_draw`, `enter_name`) e `source_scene_crt_power`.
-  - Come integrare la libreria (sorgenti inclusi nel repo con la licenza, o altro) lo decideremo quando arriveremo al primo di questi file.
+  - **Integrazione (decisa il 2 novembre 2026): sorgenti nel repository.** In `third_party/core-math/` c'è un sottoinsieme non modificato (`pow`, `sin`, `cos` binary64), con LICENSE e un README che indica commit di origine e SHA-256 di ogni file. È compilato solo senza MASM (GCC/Clang), con `-ffp-contract=off`, in `cmake/source_x87_portable.cmake` (commit `b734335`).
+  - `core_math_contracts` verifica tre cose: i casi esatti (`pow(i,2) == i²` fino a 256, cioè le tabelle gamma), la distanza di al massimo 1 ulp dalla libm dell'host, e un **hash dei risultati su 300.000 input deterministici identico** su Apple Clang 21, GCC 14 (aarch64 e x86-64) e Clang 18.
 - **B. NaN** → **accettati e documentati**, come già fa il progetto nei kernel R19.
   - La bit-esattezza è garantita per tutti gli input senza NaN. Su x86, Windows compreso, coincide anche con un solo tipo di NaN in ingresso.
   - Su arm64 il NaN generato è positivo (`0x7FC00000`) e il suo segno può passare negli interi ricavati da bit di segno, come le maschere di clipping. Con due NaN diversi in ingresso il NaN propagato dipende dal compilatore. Succede solo con geometria già corrotta.
@@ -197,7 +198,7 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 
 Avanzamento al 2 novembre 2026 (sessione interrotta per limite d'uso):
 - `source_vehicle_draw_graph` portato (2.5, commit `24546b3`) e collegato a `race_session` fuori da Windows;
-- `source_race_scene_small_children` + `source_scene_crt_power` rimandati: sono legati alla decisione A, perché trasportano lo status word x87 e la `pow`. Ogni risultato normale della `pow` ha 53 bit (è un `double` esatto), quindi non serve un `float80`. Prima va deciso **come integrare CORE-MATH** (sorgenti nel repo o download in build);
+- `source_race_scene_small_children` + `source_scene_crt_power`: legati alla decisione A, perché trasportano lo status word x87 e la `pow`. Ogni risultato normale della `pow` ha 53 bit (è un `double` esatto), quindi non serve un `float80`. CORE-MATH è ora integrata, quindi si possono portare;
 - `source_vehicle_strip_producer` è in corso: l'interprete è già esteso (macro con parametri, `movzx`, `fsqrt`, `fdivr`); manca la traduzione. Nota: `41CC8C` restituisce AH con TOP=6 (`0x30`);
 - i numeri casuali dei test differiscono tra x86-64 e aarch64 (libstdc++ usa `long double` in `generate_canonical`). Ogni piattaforma confronta comunque in modo rigoroso sui propri input.
 
@@ -297,7 +298,7 @@ Non li ho corretti in massa (regola 7: niente diff rumorosi su file non toccati)
 5. Fino alla Fase 3, audio, finestra e timer WinMM fuori da Windows si comportano come un PC senza hardware audio e senza finestra: rifiutano o falliscono come Windows, senza simulare successi.
 6. Frame trace (diagnostica R34) senza DXGI fuori da Windows: ogni hook resta no-op, come l'header documenta quando non c'è una Session.
 7. I test che richiedono dati assenti sono `DISABLED` e non esclusi, così restano visibili nel report.
-8. Fase 2, istruzioni trascendenti x87: funzioni arrotondate correttamente (CORE-MATH approvata solo per queste). Vedi "Decisioni sulle istruzioni trascendenti e sui NaN".
+8. Fase 2, istruzioni trascendenti x87: funzioni arrotondate correttamente (CORE-MATH approvata solo per queste), con i sorgenti nel repository in `third_party/core-math`. Vedi "Decisioni sulle istruzioni trascendenti e sui NaN".
 9. Fase 2, NaN: accettati e documentati. Bit-esattezza garantita per gli input senza NaN.
 
 ## Da verificare su Windows (non posso farlo io)
