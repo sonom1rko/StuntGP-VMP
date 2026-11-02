@@ -31,7 +31,7 @@ VehicleVector vector(Vec3 xyz, std::uint32_t w)
 template <class T> std::vector<T> source_section(std::span<const std::uint8_t> raw, std::size_t header)
 {
     static_assert(std::is_trivially_copyable_v<T>);
-    const auto at = 328ull + word(raw, header), bytes = std::uint64_t(word(raw, header + 0x94));
+    const auto at = std::uint64_t{328} + word(raw, header), bytes = std::uint64_t(word(raw, header + 0x94));
     if (bytes % sizeof(T) || at > raw.size() || bytes > raw.size() - at)
         throw FormatError("model render section outside original PMD");
     std::vector<T> out(static_cast<std::size_t>(bytes / sizeof(T)));
@@ -50,8 +50,8 @@ ModelResource::ModelResource(const AssetStore &assets, const std::filesystem::pa
     // transform index and the authored LOD domain before raw word ownership.
     auto first = assets.rig(name, 0, track_set);
     const auto descriptor = 328 + std::size_t(word(raw, 0x4c));
-    const auto names_at = 328ull + word(raw, 0x38), names_bytes = std::uint64_t(word(raw, 0xcc));
-    const auto strings_at = 328ull + word(raw, 0x34), strings_bytes = std::uint64_t(word(raw, 0xc8));
+    const auto names_at = std::uint64_t{328} + word(raw, 0x38), names_bytes = std::uint64_t(word(raw, 0xcc));
+    const auto strings_at = std::uint64_t{328} + word(raw, 0x34), strings_bytes = std::uint64_t(word(raw, 0xc8));
     if (names_bytes % 4 || names_at > raw.size() || names_bytes > raw.size() - names_at || strings_at > raw.size() ||
         strings_bytes > raw.size() - strings_at)
         throw FormatError("model raw texture name sections outside PMD");
@@ -65,7 +65,7 @@ ModelResource::ModelResource(const AssetStore &assets, const std::filesystem::pa
             names_terminated = true;
             break;
         }
-        const auto begin = 328ull + offset, end = strings_at + strings_bytes;
+        const auto begin = std::uint64_t{328} + offset, end = strings_at + strings_bytes;
         if (begin < strings_at || begin >= end)
             throw FormatError("model raw texture name pointer outside source strings");
         const auto name_begin = raw.begin() + static_cast<std::ptrdiff_t>(begin),

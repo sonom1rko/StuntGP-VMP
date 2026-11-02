@@ -398,7 +398,7 @@ TrackGeometry decode_track_collision(std::span<const std::uint8_t> raw)
         std::size_t end = raw.size();
         for (std::size_t h = 0x20; h <= 0xa0; h += 4)
         {
-            auto p = 328ull + in.u32(h);
+            const std::size_t p = 328ull + in.u32(h);
             if (p > base)
                 end = std::min(end, p);
         }
