@@ -10,6 +10,8 @@
 //   src/source_language_draw_x64.asm     -> src/source_language_draw_portable.cpp   (FSIN, FCOS)
 //   src/source_camera_store_x64.asm, source_gameplay_scale_x64.asm, source_application_clock_x64.asm,
 //   source_arcade_score_x64.asm, source_select_team_x64.asm, source_records_draw_x64.asm (FSIN)
+//   source_unlock_draw_x64.asm, source_campaign_score_x64.asm, source_bmp_splash_x64.asm (FSIN),
+//   source_selection_draw_x64.asm (FSIN)
 //                                         -> src/<same name>_portable.cpp
 // Numeric premise and NaN policy: include/sgn/source_sprite_packet_portable.hpp; FSIN/FCOS:
 // include/sgn/detail/x87_transcendental.hpp (decision A, built only without MASM).
@@ -29,4 +31,14 @@ void select_team_strip_45ba34(const std::uint32_t *in, std::uint32_t *out) noexc
 void select_team_next_45ba89(const std::uint32_t *in, std::uint32_t *out) noexcept;
 void records_first_y_45955f(const std::uint32_t *in, std::uint32_t *out) noexcept;   // {visible-1, trunc scroll, scroll}
 void records_wave_4595e8(const std::uint32_t *in, std::uint32_t *out) noexcept;      // {phase, odd, odd phase, amplitude}
+void unlock_x_45dfc5(const std::uint32_t *in, std::uint32_t *out) noexcept;          // {row, scroll}
+void unlock_rect_45e006(const std::uint32_t *in, std::uint32_t *out) noexcept;       // {x, lines} -> {l, t, r, b}
+void campaign_score_add_45a52a(const double *value, const std::uint32_t *add, std::uint32_t *out) noexcept;
+void campaign_score_bounds_45a543(const std::uint32_t *in, std::uint32_t *out) noexcept; // {index, base} -> 3 words
+void campaign_score_y_45a5ad(const std::uint32_t *in, std::uint32_t *out) noexcept;
+void campaign_score_next_45a5ec(const double *value, const std::uint32_t *add, std::uint32_t *out) noexcept;
+void bmp_splash_fraction_45b669(const std::uint32_t *in, std::uint32_t *out) noexcept; // {step, phase}
+void bmp_splash_y_45b6b1(const std::uint32_t *in, std::uint32_t *out) noexcept;        // {phase, amplitude}
+void selection_player_x(const std::uint32_t *in, std::uint32_t *out) noexcept;         // {x, phase, track}
+void selection_frame_xy(const std::uint32_t *in, std::uint32_t *out) noexcept;         // {phase, int, x, y} -> {x, y}
 } // namespace sgn::retail::portable_x87
