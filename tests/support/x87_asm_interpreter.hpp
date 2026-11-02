@@ -99,12 +99,75 @@ class AsmProcedure
                 return expanded.emplace_back(text, at), void();
             if (depth > 16)
                 throw std::runtime_error("line " + std::to_string(at) + ": macro recursion");
-            const auto args = split(trim(std::string_view(text).substr(first_word(text).size())));
+            auto params = found->second.params;
+            auto args = split(trim(std::string_view(text).substr(first_word(text).size())));
+            static unsigned expansion = 0;
+            ++expansion;
             for (const auto &[body, body_at] : found->second.body)
-                emit(substitute(body, found->second.params, args), body_at, depth + 1);
+            {
+                if (lower(first_word(body)) == "local") // LOCAL labels: unique per expansion
+                {
+                    for (const auto &label : split(trim(std::string_view(body).substr(first_word(body).size()))))
+                    {
+                        params.push_back(lower(label));
+                        args.push_back(lower(label) + "_l" + std::to_string(expansion));
+                    }
+                    continue;
+                }
+                emit(substitute(body, params, args), body_at, depth + 1);
+            }
         };
         for (const auto &[text, at] : lines)
             emit(text, at, 0);
+        // Conditional assembly: NAME EQU n, IFDEF/IFNDEF NAME, IF NAME EQ|NE|GT|LT n, ELSE, ENDIF, .ERR.
+        {
+            std::map<std::string, std::int64_t> defines;
+            std::vector<bool> active{true};
+            std::vector<std::pair<std::string, unsigned>> kept;
+            const auto all_active = [&] {
+                for (const bool a : active)
+                    if (!a)
+                        return false;
+                return true;
+            };
+            for (const auto &[text, at] : expanded)
+            {
+                const auto word = lower(first_word(text));
+                const auto rest = std::string(trim(std::string_view(text).substr(first_word(text).size())));
+                const auto second = lower(first_word(rest));
+                if (word == "ifdef" || word == "ifndef")
+                {
+                    const bool defined = defines.count(lower(rest)) != 0;
+                    active.push_back(word == "ifdef" ? defined : !defined);
+                }
+                else if (word == "if")
+                {
+                    const auto parts = split_words(rest);
+                    if (parts.size() != 3)
+                        throw std::runtime_error("line " + std::to_string(at) + ": unsupported IF");
+                    const auto found_define = defines.find(lower(parts[0]));
+                    if (found_define == defines.end())
+                        throw std::runtime_error("line " + std::to_string(at) + ": IF of an undefined name");
+                    const auto a = found_define->second, b = number_value(parts[2], at);
+                    const auto op = lower(parts[1]);
+                    active.push_back(op == "eq" ? a == b : op == "ne" ? a != b : op == "gt" ? a > b : op == "lt" ? a < b
+                                     : throw std::runtime_error("line " + std::to_string(at) + ": unsupported IF operator"));
+                }
+                else if (word == "else")
+                    active.back() = !active.back();
+                else if (word == "endif")
+                    active.pop_back();
+                else if (!all_active())
+                    continue;
+                else if (word == ".err")
+                    throw std::runtime_error("line " + std::to_string(at) + ": .ERR reached");
+                else if (second == "equ")
+                    defines[word] = number_value(trim(std::string_view(rest).substr(first_word(rest).size())), at);
+                else
+                    kept.emplace_back(text, at);
+            }
+            expanded = std::move(kept);
+        }
         // Pass 3: .const data and the requested PROC.
         bool inside = false, in_const = false, found = false;
         std::vector<std::pair<std::string, unsigned>> body;
@@ -268,6 +331,7 @@ class AsmProcedure
         bool lenient_status = false; // Session: unmodelled C1/flags read as 0 instead of failing
         const Transcendentals *transcendentals = nullptr;
         std::uint32_t xmm0 = 0; // low DWORD
+        std::uint32_t mxcsr = 0x1f80; // STMXCSR only: the default, not modelled further
         alignas(16) std::array<std::uint8_t, 8192> frame{}; // RSP starts at the middle: 4 KiB each way
     };
     std::vector<Instruction> code_;
@@ -304,6 +368,28 @@ class AsmProcedure
         while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r'))
             s.remove_suffix(1);
         return s;
+    }
+    // Constant expressions left by macro arguments: n, a+b, a-b, a*b (left to right, * first).
+    static std::int64_t constant(std::string_view t, unsigned line)
+    {
+        t = trim(t);
+        if (const auto plus = t.find_last_of("+-"); plus != std::string_view::npos && plus > 0)
+            return t[plus] == '+' ? constant(t.substr(0, plus), line) + constant(t.substr(plus + 1), line)
+                                  : constant(t.substr(0, plus), line) - constant(t.substr(plus + 1), line);
+        if (const auto star = t.find('*'); star != std::string_view::npos)
+            return constant(t.substr(0, star), line) * constant(t.substr(star + 1), line);
+        return number_value(t, line);
+    }
+    static std::vector<std::string> split_words(std::string_view s)
+    {
+        std::vector<std::string> words;
+        while (!(s = trim(s)).empty())
+        {
+            const auto w = first_word(s);
+            words.emplace_back(w);
+            s = s.substr(w.size());
+        }
+        return words;
     }
     static std::string_view first_word(std::string_view s)
     {
@@ -431,7 +517,20 @@ class AsmProcedure
                 if (t.starts_with(prefix))
                     o.width = width;
             // Unsized (e.g. FNSTENV [RSP]): width 0, rejected by any instruction that needs a size.
-            const auto inside = std::string(trim(std::string_view(t).substr(bracket + 1, t.find(']') - bracket - 1)));
+            auto inside = std::string(trim(std::string_view(t).substr(bracket + 1, t.find(']') - bracket - 1)));
+            // [r + -4]: drop spaces and fold consecutive signs.
+            std::erase(inside, ' ');
+            for (bool folded = true; folded;)
+            {
+                folded = false;
+                for (std::size_t at = 0; at + 1 < inside.size(); ++at)
+                    if ((inside[at] == '+' || inside[at] == '-') && (inside[at + 1] == '+' || inside[at + 1] == '-'))
+                    {
+                        inside.replace(at, 2, 1, inside[at] == inside[at + 1] ? '+' : '-');
+                        folded = true;
+                        break;
+                    }
+            }
             // base [+ index*scale] [+/- displacement]
             std::size_t at = inside.find_first_of("+-");
             const auto base = std::string(trim(std::string_view(inside).substr(0, at)));
@@ -449,7 +548,17 @@ class AsmProcedure
                 const char sign = inside[at];
                 const auto next = inside.find_first_of("+-", at + 1);
                 const auto term = std::string(trim(std::string_view(inside).substr(at + 1, next - at - 1)));
-                if (const auto star = term.find('*'); star != std::string::npos)
+                Register probe{};
+                if (const auto star = term.find('*'); star != std::string::npos &&
+                                                      !reg(trim(std::string_view(term).substr(0, star)), probe))
+                {
+                    // constant product from a macro argument, e.g. 16+0*8
+                    const auto v = constant(term, line);
+                    o.value += sign == '-' ? -v : v;
+                }
+                else if (Register plain{}; sign == '+' && !o.scale && reg(term, plain) && plain.width == 8)
+                    o.index = plain.index, o.scale = 1; // [base+index]
+                else if (const auto star = term.find('*'); star != std::string::npos)
                 {
                     Register x{};
                     if (sign != '+' || o.scale || !reg(trim(std::string_view(term).substr(0, star)), x) || x.width != 8)
@@ -469,7 +578,7 @@ class AsmProcedure
         Register r{};
         if (reg(t, r))
             return o.kind = Kind::gpr, o.width = r.width, o.reg = r.index, o.shift = r.shift, o;
-        return o.kind = Kind::imm, o.value = number_value(t, line), o;
+        return o.kind = Kind::imm, o.value = constant(t, line), o;
     }
     static Instruction parse(std::string_view text, unsigned line)
     {
@@ -488,6 +597,11 @@ class AsmProcedure
             if (parts.size() > 2)
                 i.c = operand(parts[2], line);
         }
+        // MOV r,[m] / MOV [m],r without PTR: the register gives the size, as MASM does.
+        if (i.op == "mov" && i.a.kind == Kind::gpr && i.b.kind == Kind::mem && i.b.width == 0)
+            i.b.width = i.a.width;
+        else if (i.op == "mov" && i.a.kind == Kind::mem && i.a.width == 0 && i.b.kind == Kind::gpr)
+            i.a.width = i.b.width;
         return i;
     }
     [[noreturn]] static void fail(const Instruction &i, const std::string &why)
@@ -748,6 +862,27 @@ class AsmProcedure
             const auto v = read_int(s, i, i.b);
             write_int(s, i, i.a, static_cast<std::uint64_t>(static_cast<std::int64_t>(v << (64 - bits)) >> (64 - bits)));
         }
+        else if (op == "setl" || op == "setge")
+        {
+            if (i.a.kind != Kind::gpr || i.a.width != 1 || !s.less_known)
+                fail(i, "SETL/SETGE needs an 8-bit register after CMP/TEST");
+            write_int(s, i, i.a, (op == "setl") == s.less ? 1 : 0);
+        }
+        else if (op == "push" || op == "pop")
+        {
+            if (i.a.kind != Kind::gpr || i.a.width != 8)
+                fail(i, "PUSH/POP of a 64-bit register only");
+            if (op == "push")
+            {
+                s.gpr[4] -= 8;
+                std::memcpy(reinterpret_cast<void *>(s.gpr[4]), &s.gpr[i.a.reg], 8);
+            }
+            else
+            {
+                std::memcpy(&s.gpr[i.a.reg], reinterpret_cast<const void *>(s.gpr[4]), 8);
+                s.gpr[4] += 8;
+            }
+        }
         else if (op == "setz" || op == "sete" || op == "setnz" || op == "setne")
         {
             if (i.a.kind != Kind::gpr || i.a.width != 1)
@@ -766,6 +901,10 @@ class AsmProcedure
             // XOR r,r / SUB r,r: zeroing idiom, the old value is not read.
             const bool zeroing = (op == "xor" || op == "sub") && i.a.kind == Kind::gpr && i.b.kind == Kind::gpr &&
                                  i.a.reg == i.b.reg && i.a.width == i.b.width && i.a.shift == i.b.shift;
+            // SHR EAX/RAX by 8 or more shifts the unmodelled exception flags in AL out entirely.
+            if (op == "shr" && s.al_unknown && i.a.kind == Kind::gpr && i.a.reg == 0 && i.a.width >= 4 &&
+                i.b.kind == Kind::imm && i.b.value >= 8)
+                s.al_unknown = false, s.gpr[0] &= ~std::uint64_t{0xff};
             const auto a = zeroing ? 0 : read_int(s, i, i.a), b = zeroing ? 0 : read_int(s, i, i.b);
             std::uint64_t r = 0;
             if (op == "add") r = a + b;
@@ -777,7 +916,7 @@ class AsmProcedure
             else r = a << (b & (width == 8 ? 63 : 31));
             set_zf(r, width);
             const auto am = a & mask(width), bm = b & mask(width);
-            s.less_known = op == "cmp";
+            s.less_known = op == "cmp" || op == "test" || op == "and" || op == "or" || op == "xor";
             if (op == "cmp")
             {
                 const auto sign = [&](std::uint64_t v) {
@@ -786,6 +925,8 @@ class AsmProcedure
                 };
                 s.less = sign(am) < sign(bm);
             }
+            else if (s.less_known) // logical ops clear OF: "less" is the sign of the result
+                s.less = (r >> (8 * width - 1)) & 1u;
             if (op == "sub" || op == "cmp")
                 s.cf = am < bm, s.cf_known = true;
             else if (op == "add")
@@ -836,6 +977,12 @@ class AsmProcedure
             s.gpr[0] = product & 0xffffffffull; // EAX, EDX: 32-bit writes clear the upper halves
             s.gpr[2] = product >> 32;
             s.cf = (product >> 32) != 0, s.cf_known = true;
+        }
+        else if (op == "lea")
+        {
+            if (i.a.kind != Kind::gpr || i.b.kind != Kind::mem || i.b.reg == 16)
+                fail(i, "only LEA r,[base+index*scale+disp] is modelled");
+            write_int(s, i, i.a, reinterpret_cast<std::uint64_t>(address(s, i, i.b))); // flags unchanged
         }
         else if (op == "neg")
         {
@@ -980,6 +1127,12 @@ class AsmProcedure
             std::memcpy(image + 2, &sw, 2);
             image[4] = tags;
             image[5] = 0;
+        }
+        else if (op == "stmxcsr")
+        {
+            if (i.a.kind != Kind::mem || i.a.width != 4)
+                fail(i, "STMXCSR needs a DWORD");
+            write_int(s, i, i.a, s.mxcsr);
         }
         else if (op == "fnclex")
             s.sticky = 0, s.sticky_known = true;
