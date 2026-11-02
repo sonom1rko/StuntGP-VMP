@@ -118,14 +118,17 @@ Tabella dei tipi (motivo del passo 1.1):
 
 Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64). Nessuna regressione `ctest` su Linux arm64 GCC/Clang e macOS.
 
-### Decisioni aperte per i prossimi file
+### Decisioni sulle istruzioni trascendenti e sui NaN (prese il 2 novembre 2026)
 
-- **A. Istruzioni trascendenti** (`fsin`, `fcos`, `fyl2x`, `f2xm1`). Non sono arrotondate correttamente, ignorano il controllo di precisione (danno sempre 64 bit) e il risultato dipende dalla microcodifica della CPU. Nessuna `std::sin` le riproduce bit per bit. Le usano 7 file di menu (`menu_widget_y`, `title_y`, `language_draw`, `records_draw`, `bmp_splash`, `selection_draw`, `enter_name`) e `source_scene_crt_power` (potenza, nella scena di gara). Le opzioni:
-  1. un'emulazione software del comportamento x87 Intel, che sarebbe una dipendenza esterna (es. il codice FPU di Bochs, licenza da verificare);
-  2. un risultato arrotondato correttamente (dipendenza da valutare, es. CORE-MATH), documentando che può differire dall'x87 nell'ultimo bit a 80 bit. Dopo l'arrotondamento a `float` succede molto raramente.
-- **B. NaN** (precisata con il punto 7 del metodo). Su x86, compreso Windows, il NaN generato è l'indefinito x87, quindi con input "puliti" i risultati coincidono. Su **arm64** il NaN generato è positivo (`0x7FC00000`), e il suo segno passa in tutti gli interi ricavati da bit di segno (maschere di clipping). Inoltre con due NaN *diversi* in ingresso nessun compilatore C++ garantisce quale si propaghi. Le opzioni:
-  1. accettarlo: riguarda solo geometria già corrotta (NaN in ingresso), come dice anche il commento R19 in `world_vertex_kernels.hpp`;
-  2. emulare le regole NaN dell'x87 con un controllo esplicito nelle operazioni che finiscono in bit di segno.
+- **A. Istruzioni trascendenti** (`fsin`, `fcos`, `fyl2x`, `f2xm1`) → **funzioni arrotondate correttamente** (es. CORE-MATH, licenza MIT). La dipendenza esterna è approvata solo per queste funzioni.
+  - Motivo: l'x87 non arrotonda correttamente queste istruzioni, e Intel e AMD danno risultati diversi, quindi non esiste un unico "x87 vero" da riprodurre. Una funzione arrotondata correttamente dà lo stesso risultato su macOS, Linux e Windows. Può differire dall'x87 nell'ultimo bit a 80 bit, il che dopo l'arrotondamento a `float` emerge molto raramente.
+  - Il test differenziale di quei file misurerà e riporterà queste differenze invece di fallire. Il confronto bit a bit resta rigoroso per tutto il resto.
+  - File interessati: 7 di menu (`menu_widget_y`, `title_y`, `language_draw`, `records_draw`, `bmp_splash`, `selection_draw`, `enter_name`) e `source_scene_crt_power`.
+  - Come integrare la libreria (sorgenti inclusi nel repo con la licenza, o altro) lo decideremo quando arriveremo al primo di questi file.
+- **B. NaN** → **accettati e documentati**, come già fa il progetto nei kernel R19.
+  - La bit-esattezza è garantita per tutti gli input senza NaN. Su x86, Windows compreso, coincide anche con un solo tipo di NaN in ingresso.
+  - Su arm64 il NaN generato è positivo (`0x7FC00000`) e il suo segno può passare negli interi ricavati da bit di segno, come le maschere di clipping. Con due NaN diversi in ingresso il NaN propagato dipende dal compilatore. Succede solo con geometria già corrotta.
+  - I test contano questi casi (`nan_comparisons`, `nan_payload_differences`) e non li considerano errori.
 
 ### Inventario dei 51 file (ordinati per dimensione)
 
@@ -277,6 +280,8 @@ Non li ho corretti in massa (regola 7: niente diff rumorosi su file non toccati)
 5. Fino alla Fase 3, audio, finestra e timer WinMM fuori da Windows si comportano come un PC senza hardware audio e senza finestra: rifiutano o falliscono come Windows, senza simulare successi.
 6. Frame trace (diagnostica R34) senza DXGI fuori da Windows: ogni hook resta no-op, come l'header documenta quando non c'è una Session.
 7. I test che richiedono dati assenti sono `DISABLED` e non esclusi, così restano visibili nel report.
+8. Fase 2, istruzioni trascendenti x87: funzioni arrotondate correttamente (CORE-MATH approvata solo per queste). Vedi "Decisioni sulle istruzioni trascendenti e sui NaN".
+9. Fase 2, NaN: accettati e documentati. Bit-esattezza garantita per gli input senza NaN.
 
 ## Da verificare su Windows (non posso farlo io)
 
