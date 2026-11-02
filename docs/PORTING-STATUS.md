@@ -119,6 +119,8 @@ Tabella dei tipi (motivo del passo 1.1):
 | 2.2→2.3 | `source_part_vertices_x64.asm` (143), `source_track_vertices_x64.asm` (146) | `0d305a7` | Già sostituiti nella build normale dai kernel R19 (`world_vertex_kernels.hpp`); la mia traduzione 2.2 era un duplicato ed è stata rimossa | `world_vertex_kernels_x87_contracts`: 1.680.000 confronti dei kernel esistenti (anche `light_dot`/`ftol`/`point`) con i tre `.asm`, identici su macOS, Linux arm64 e x86-64 |
 | 2.3 | `source_world_lighting_x64.asm` (579 righe, 11 procedure) | `0d305a7` | Le 8 procedure ancora in assembly nella build normale: `42D9E7`, `44FB00`, `44EB8F`, `44EFD0`, `42B406`, `42B462`, `42B499`, `42D88F`. `dot`/`ftol`/`point` sono già in C++ (R19) | 1.561.080 confronti di intere immagini di memoria + valori di ritorno, casi diretti di uguaglianza. 14 mutazioni: 12 rilevate, 2 equivalenti (`strength>=1` contro `>1`: con `==1` entrambe usano 1,0; clamp del blend: il valore arrotondato è già `1.0f`) |
 | 2.4 | (nessun `.asm`) | `f5adedf` | `source_world_frame_consumers` e le sue dipendenze collegate fuori da Windows. `pass_parallel.hpp`: lo stato FP passa ai thread con MXCSR su x86 (istruzioni identiche a prima) e con `<cfenv>` (FPCR/FPSR) su arm64. `_dupenv_s` sostituito fuori da Windows in `gpu_world_mode`, `gpu_world_track` e `host_wide_layout` | `pass_parallel_fp_contracts`: `FE_UPWARD` nel chiamante, divisione per zero solo nelle bande dei worker; passa su x86-64 e arm64. `world_frame_producer_tests` si costruisce (richiede dati) |
+| 2.5 | `source_vehicle_draw_graph_x64.asm` (120 righe) | `24546b3`, `fbc562c` | `42B580` (livello di dettaglio, soglie e confronti senza segno), `41C44C` (posa dell'ombra). Collegato a `race_session` fuori da Windows | 480.225 confronti; casi "a cavallo" delle soglie trovati con una ricerca binary64 esatta. Mutazioni: 9 rilevate, 2 equivalenti |
+| 2.6 | `source_vehicle_strip_producer_x64.asm` (206 righe) | `53e6e51` | 8 procedure delle scie; i byte di stato restituiti (AH) riproducono C0/C2/C3 e TOP. Collegato a `race_session` | 2.640.006 confronti, identici su macOS e Linux arm64/x86-64; casi diretti costruiti analiticamente. Mutazioni: 9 rilevate; **1 non rilevata**: riassociazione della somma di quadrati nella normalizzazione, perché 1 ulp della somma non raggiunge le uscite `float` senza input costruiti, che non ho trovato. Verificata solo per lettura |
 
 Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64). Nessuna regressione `ctest` su Linux arm64 GCC/Clang e macOS.
 
@@ -196,10 +198,10 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 | 817 | `source_score_popup_update_x64.asm` | 4 | 423 | fcom, fcomp, fcompp, fdiv, fild, fistp, fldcw, fnstsw, fstcw, fsubr | sì | main_audio_integration.cmake |
 
 
-Avanzamento al 2 novembre 2026 (sessione interrotta per limite d'uso):
-- `source_vehicle_draw_graph` portato (2.5, commit `24546b3`) e collegato a `race_session` fuori da Windows;
+Avanzamento al 2 novembre 2026:
+- `source_vehicle_draw_graph` (2.5) e `source_vehicle_strip_producer` (2.6) portati e collegati a `race_session` fuori da Windows;
 - `source_race_scene_small_children` + `source_scene_crt_power`: legati alla decisione A, perché trasportano lo status word x87 e la `pow`. Ogni risultato normale della `pow` ha 53 bit (è un `double` esatto), quindi non serve un `float80`. CORE-MATH è ora integrata, quindi si possono portare;
-- `source_vehicle_strip_producer` è in corso: l'interprete è già esteso (macro con parametri, `movzx`, `fsqrt`, `fdivr`); manca la traduzione. Nota: `41CC8C` restituisce AH con TOP=6 (`0x30`);
+- `source_vehicle_strip_producer` portato (2.6);
 - i numeri casuali dei test differiscono tra x86-64 e aarch64 (libstdc++ usa `long double` in `generate_canonical`). Ogni piattaforma confronta comunque in modo rigoroso sui propri input.
 
 Prossimo passo: i 10 `.asm` di `race_session` (pipeline di disegno della gara), dal più piccolo:
