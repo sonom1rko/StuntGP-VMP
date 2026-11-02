@@ -1,6 +1,8 @@
 # Stato del porting macOS (arm64) / Linux
 
-Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**. 4 file assembly su 51 hanno una forma C++ verificata contro l'`.asm`:
+Ultimo aggiornamento: 2 novembre 2026, **Fase 2 in corso**. Fuori da Windows ogni target portabile ora si costruisce: falliscono solo i 2 test rimasti indietro, che non compilano con nessun compilatore (278 artefatti su 280).
+
+4 file assembly su 51 hanno una forma C++ verificata contro l'`.asm`:
 - 2 tradotti: `source_sprite_packet`, `source_world_lighting`;
 - 2 già tradotti dal progetto (kernel R19), ora verificati: `source_part_vertices`, `source_track_vertices`.
 
@@ -27,15 +29,16 @@ python3 tools/porting/blocked_targets.py build-appleclang-arm64
 | Configurazione | Fase | Comandi falliti | Oggetti compilati | Warning | Artefatti prodotti | ctest |
 |---|---|---|---|---|---|---|
 | Linux aarch64 GCC 14 | 0 | 20 | 289/295 | 96 | 104/242 | 7 ok, 21 ko |
-| | **1** | **9** | **342/344** | 102¹ | **257/266** | **15 ok, 3 ko, 1 non eseguito, 14 saltati (dati)** |
+| | 1 | 9 | 342/344 | 102¹ | 257/266 | 15 ok, 3 ko, 1 non eseguito, 14 saltati |
+| | **2.4** | **2** | — | 102¹ | **278/280** | **20 ok, 3 ko, 14 saltati (dati)** |
 | Linux aarch64 Clang 18 | 0 | 20 | 289/295 | 0 | 104/242 | 7 ok, 21 ko |
-| | **1** | **9** | **342/344** | 4¹ | **257/266** | **uguale** |
+| | **2.4** | **2** | — | — | **278/280** | **uguale** |
 | Linux x86-64 GCC 14 | 0 | 20 | 289/295 | 100 | 104/242 | 7 ok, 21 ko |
-| | **1** | **9** | **342/344** | 102¹ | **257/266** | **uguale** |
-| Linux x86-64 Clang 18 | 0 | 20 | 289/295 | 0 | 104/242 | 7 ok, 21 ko |
-| | **1** | **9** | **342/344** | 4¹ | **257/266** | **uguale** |
+| | **2.4** | **2** | — | — | **278/280** | **uguale** |
 | macOS arm64 Apple Clang 21 | 0 | 27 | 287/295 | 5 | 143/242 | 7 ok, 21 ko |
-| | **1** | **9** | **342/344** | 29¹ | **257/266** | **uguale** |
+| | **2.4** | **2** | — | — | **278/280** | **uguale** |
+
+I numeri della Fase 2.4 vengono da build incrementali; i warning sono quelli dei test esistenti. I 3 test rossi sono quelli rimasti indietro rispetto ai sorgenti (causa F); i 2 comandi falliti sono la compilazione di altri due test dello stesso tipo.
 
 ¹ Nessun warning nei file scritti per il porting. Le differenze rispetto alla Fase 0 vengono da:
 - codice esistente compilato ora per la prima volta fuori da Windows: 4 `-Wmissing-field-initializers` in `src/source_script_path_formatter.cpp` e i warning dei test che ora arrivano a compilare;
@@ -115,6 +118,7 @@ Tabella dei tipi (motivo del passo 1.1):
 | 2.1 | `source_sprite_packet_x64.asm` (114 righe) | `cb0ce99`, `e2ce934` | `43462F` (prodotto vettoriale), `4346CD..4347B4` (vertice sprite) | 500.000 confronti bit a bit con l'interprete, identici su macOS arm64, Linux arm64 e x86-64; 79.716 casi NaN contati a parte. Le mutazioni (5 riassociazioni, operandi invertiti, arrotondamento mancante o in più, offset sbagliato) vengono tutte rilevate. **Da eseguire su Windows** per il confronto con l'assembly reale. |
 | 2.2→2.3 | `source_part_vertices_x64.asm` (143), `source_track_vertices_x64.asm` (146) | `0d305a7` | Già sostituiti nella build normale dai kernel R19 (`world_vertex_kernels.hpp`); la mia traduzione 2.2 era un duplicato ed è stata rimossa | `world_vertex_kernels_x87_contracts`: 1.680.000 confronti dei kernel esistenti (anche `light_dot`/`ftol`/`point`) con i tre `.asm`, identici su macOS, Linux arm64 e x86-64 |
 | 2.3 | `source_world_lighting_x64.asm` (579 righe, 11 procedure) | `0d305a7` | Le 8 procedure ancora in assembly nella build normale: `42D9E7`, `44FB00`, `44EB8F`, `44EFD0`, `42B406`, `42B462`, `42B499`, `42D88F`. `dot`/`ftol`/`point` sono già in C++ (R19) | 1.561.080 confronti di intere immagini di memoria + valori di ritorno, casi diretti di uguaglianza. 14 mutazioni: 12 rilevate, 2 equivalenti (`strength>=1` contro `>1`: con `==1` entrambe usano 1,0; clamp del blend: il valore arrotondato è già `1.0f`) |
+| 2.4 | (nessun `.asm`) | `f5adedf` | `source_world_frame_consumers` e le sue dipendenze collegate fuori da Windows. `pass_parallel.hpp`: lo stato FP passa ai thread con MXCSR su x86 (istruzioni identiche a prima) e con `<cfenv>` (FPCR/FPSR) su arm64. `_dupenv_s` sostituito fuori da Windows in `gpu_world_mode`, `gpu_world_track` e `host_wide_layout` | `pass_parallel_fp_contracts`: `FE_UPWARD` nel chiamante, divisione per zero solo nelle bande dei worker; passa su x86-64 e arm64. `world_frame_producer_tests` si costruisce (richiede dati) |
 
 Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platform_audio_null_contracts` passa senza stub (15 controlli, su arm64 e x86-64). Nessuna regressione `ctest` su Linux arm64 GCC/Clang e macOS.
 
@@ -191,12 +195,18 @@ Effetto: tutti gli eseguibili che usano `race_session` ora si collegano. `platfo
 | 817 | `source_score_popup_update_x64.asm` | 4 | 423 | fcom, fcomp, fcompp, fdiv, fild, fistp, fldcw, fnstsw, fstcw, fsubr | sì | main_audio_integration.cmake |
 
 
-Prossimo passo: collegare fuori da Windows `source_world_lighting` e `source_world_frame_consumers`, che oggi sono nel blocco Windows. Così si sblocca `world_frame_producer_tests`. Prima però servono:
-- `source_world_track_view`, che ha a sua volta i suoi `.asm`;
-- `host_presentation`;
-- un'astrazione per `include/sgn/detail/pass_parallel.hpp`, che propaga lo stato FP ai thread di lavoro tramite **MXCSR** (`_mm_getcsr`, solo x86). Su arm64 l'equivalente è FPCR/FPSR; si può usare `<cfenv>` lasciando identico il ramo Windows.
+Prossimo passo: i 10 `.asm` di `race_session` (pipeline di disegno della gara), dal più piccolo:
+1. `source_race_scene_small_children` (112 righe);
+2. `source_vehicle_draw_graph` (120);
+3. `source_vehicle_strip_producer` (206);
+4. `source_vehicle_update_dispatch` (236);
+5. `source_impact_particle_update` (255);
+6. `source_race_hud_draw` (350);
+7. `source_race_ring_render` + `source_ring_x87` (192 + 373);
+8. `source_vehicle_draw_presentation` (634);
+9. `source_scene_crt_power` (184), che usa le trascendenti (decisione A, CORE-MATH).
 
-Poi `race_session` (10 file) e via via i più piccoli. I file di menu e `source_scene_crt_power` vengono dopo la decisione A.
+Poi i file di menu e di `source_music_runtime`.
 
 ## Cause aperte
 
@@ -257,7 +267,8 @@ Non li ho corretti in massa (regola 7: niente diff rumorosi su file non toccati)
 - Nel C++ non c'è nessun `long double`. Gli intermedi x87 dell'originale sono rappresentati in binary64 (`src/vehicle.cpp:12`); solo l'assembly usa l'FPU x87.
 - `-ffp-contract=off` è presente in tutte le unità di compilazione. È essenziale su arm64, dove l'FMA esiste sempre.
 - `long double` è a 80 bit su Linux x86-64, a 128 bit (software) su Linux aarch64, a 64 bit su macOS arm64. Conterà per i sostituti dell'assembly x87.
-- `include/sgn/detail/pass_parallel.hpp` (MXCSR, `_mm_getcsr`) e `include/sgn/source_ring_x87.hpp` (`<intrin.h>`) sono specifici di x86. Oggi sono usati solo nel blocco Windows.
+- `include/sgn/detail/pass_parallel.hpp` ora passa lo stato FP ai thread con MXCSR su x86 e con `<cfenv>` (FPCR/FPSR) altrove, verificato da `pass_parallel_fp_contracts`.
+- `include/sgn/source_ring_x87.hpp` (`<intrin.h>`) resta specifico di x86 e viene usato solo nel blocco Windows.
 
 ## Blocchi ancora solo-Windows
 
@@ -292,6 +303,7 @@ cmake --build <build-windows> && ctest --test-dir <build-windows> --output-on-fa
 - `persistence_source_transport_contracts` (nuovo): deve passare, perché conferma che i codici attesi (3, 183, 18) sono quelli dell'API Win32 reale.
 - `source_sprite_packet_portable_contracts` e `source_world_lighting_portable_contracts` (nuovi): devono passare e stampare `"native_asm_compared":true`, che è il confronto bit a bit delle traduzioni C++ con l'assembly eseguito davvero dall'FPU x87. Stampano anche quanti casi NaN hanno payload diversi (decisione B).
 - `world_vertex_kernels_x87_contracts` (nuovo): confronta i kernel R19 con l'interprete dell'`.asm`; deve passare anche con MSVC.
+- `pass_parallel_fp_contracts` (nuovo). Su Windows `pass_parallel.hpp` esegue le stesse istruzioni MXCSR di prima, solo raccolte in `PassFpEnvironment`: il test lo verifica, e il gioco deve comportarsi come prima.
 - `persistence_host_contracts`: deve continuare a passare (il test ora usa helper per la preparazione).
 - `contact_solver_oracle` e `vehicle_presentation_frame_tests` non dovrebbero compilare nemmeno con MSVC; `retail_frontend_initialization_contracts`, `retail_frontend_navigation_initialization_contracts` e `source_boot_config_receiving` dovrebbero fallire anche lì.
 - Il gioco `StuntGP_NEW` deve compilare e partire come prima.
