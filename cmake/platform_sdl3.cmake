@@ -4,7 +4,8 @@ include_guard(GLOBAL)
 # macOS: brew install sdl3. Linux: l'immagine tools/porting/linux-baseline.Dockerfile compila
 # SDL3 3.4.18 dai sorgenti (archivio verificato con SHA-256).
 # 3.2: time primitives (standard C++, no SDL) and SourceHostRebasedCounter without QPC.
-add_library(sgn_platform_clock STATIC src/platform/clock.cpp src/source_host_counter_portable.cpp)
+add_library(sgn_platform_clock STATIC src/platform/clock.cpp src/platform/owner_queue.cpp
+                                      src/source_host_counter_portable.cpp)
 target_link_libraries(sgn_platform_clock PUBLIC project_options)
 find_package(Threads REQUIRED)
 target_link_libraries(sgn_platform_clock PUBLIC Threads::Threads)
@@ -20,6 +21,19 @@ if(BUILD_TESTING)
   add_executable(platform_soft_dsound_tests tests/platform_soft_dsound_tests.cpp)
   target_link_libraries(platform_soft_dsound_tests PRIVATE sgn_platform_soft_dsound Threads::Threads)
   add_test(NAME platform_soft_dsound_contracts COMMAND platform_soft_dsound_tests)
+endif()
+# 3.3c: the portable core of the source music (the music files of source_music_runtime that
+# include no Windows header) and its timer without WinMM (the timer thread posts, the owner
+# thread pumps). The Windows build keeps source_music_runtime (main_audio_integration.cmake).
+add_library(source_music_portable STATIC src/source_music_timer_dispatch_portable.cpp src/source_music_periodic.cpp
+  src/source_music_initialization.cpp src/source_music_timer_entry_prefix.cpp src/source_music_wave_open.cpp
+  src/source_music_levels.cpp src/source_music_open.cpp src/source_music_request.cpp src/source_music_calls.cpp
+  src/source_music_buffer_size.cpp)
+target_link_libraries(source_music_portable PUBLIC race_session sgn_platform_clock source_music_buffer_size_portable)
+if(BUILD_TESTING)
+  add_executable(source_music_timer_dispatch_portable_tests tests/source_music_timer_dispatch_portable_tests.cpp)
+  target_link_libraries(source_music_timer_dispatch_portable_tests PRIVATE source_music_portable)
+  add_test(NAME source_music_timer_dispatch_portable_contracts COMMAND source_music_timer_dispatch_portable_tests)
 endif()
 # 3.3c: read-only WinMM multimedia file I/O (RIFF chunks) for the source music reader.
 add_library(sgn_platform_mmio STATIC src/platform/mmio.cpp)
