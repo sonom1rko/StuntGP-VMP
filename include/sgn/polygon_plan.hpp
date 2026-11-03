@@ -1,5 +1,9 @@
 #pragma once
+#include "sgn/polygon_command_capture.hpp"
 #include "sgn/polygon_device_state.hpp"
+#include <bit>
+#include <cstddef>
+#include <cstring>
 #include <array>
 #include <compare>
 #include <cstdint>
@@ -63,5 +67,113 @@ inline bool polygon_alpha_to_coverage(const PolygonStatePlan &plan, bool setting
 inline bool polygon_smooth_eligible(const PolygonStatePlan &plan, bool setting) noexcept
 {
     return setting && plan.smooth_capable;
+}
+
+// Finiteness of a binary32 word without the CRT classification call: finite exactly when the
+// exponent is not all ones (std::isfinite(std::bit_cast<float>(word)) for all 2^32 words).
+constexpr bool polygon_finite_word(std::uint32_t word) noexcept
+{
+    return (word & 0x7F800000u) != 0x7F800000u;
+}
+static_assert(polygon_finite_word(0x00000000u) && polygon_finite_word(0x80000001u) && polygon_finite_word(0x7F7FFFFFu) &&
+              !polygon_finite_word(0x7F800000u) && !polygon_finite_word(0xFF800000u) &&
+              !polygon_finite_word(0x7FC00000u) && !polygon_finite_word(0xFFFFFFFFu));
+
+// Checks of a captured draw made before its state is planned: FVF 0x2C4 and the source's
+// primitive types (2 line list, 4 triangle list, 5 strip, 6 fan), line lists of 431F10/431830,
+// flags, the projection's viewport against the logical canvas, the WORD vertex domain.
+void validate_polygon_draw_header(const CapturedPolygonDraw &, std::uint32_t logical_width,
+                                  std::uint32_t logical_height, bool retained_canvas);
+// The same checks for a planned host insertion (R19), which has no vertex payload.
+void validate_polygon_insertion_draw(std::uint32_t type, std::uint32_t flags, const retail::ViewportState &,
+                                     std::uint32_t logical_width, std::uint32_t logical_height,
+                                     bool retained_canvas);
+// Checks of a draw's payload after its state is planned (the active UV pairs come from the plan's
+// constants), and the facts the geometry needs.
+struct PolygonDrawPayload
+{
+    std::size_t used{};        // elements: indices if indexed, else vertices
+    std::size_t index_count{}; // indices the draw records (a fan is expanded to a triangle list)
+    bool uses_indices{};
+    bool drop_nonpositive_rhw{}; // PORT-FIX-012: 432F60 fan triangles behind the camera
+    bool screen_flat{};          // R28: every vertex at the first vertex's RHW bits
+};
+PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &, const std::array<std::uint32_t, 24> &constants,
+                                              std::size_t command_index);
+
+// The recording's vertex region (FVF 0x2C4, 40 bytes per vertex, X/Y moved by the canvas offset)
+// and its absolute 32-bit index region, for every draw with a source: Draw has source,
+// first_vertex, first_index, index_count, uses_indices and drop_nonpositive_rhw (the backend's
+// own planned-draw record, so no copy is made). Returns {vertex bytes, index bytes}, the latter
+// counted as the captured WORD payload / fan expansion (2 bytes per index).
+struct PolygonGeometryBytes
+{
+    std::size_t vertex{}, index{};
+};
+template <class Draws>
+PolygonGeometryBytes write_polygon_geometry(const Draws &draws, std::byte *vertex_out, std::uint32_t *index_out,
+                                            float canvas_offset_x, float canvas_offset_y)
+{
+    PolygonGeometryBytes bytes;
+    const bool offset_canvas = canvas_offset_x != 0.0f || canvas_offset_y != 0.0f;
+    for (const auto &draw : draws)
+    {
+        const auto &c = *draw.source;
+        const auto n = c.vertices.size() * 40;
+        if (n && !offset_canvas)
+            std::memcpy(vertex_out + draw.first_vertex * 40, c.vertices.data(), n);
+        else if (n)
+        {
+            // NEW HOST (R20) canvas: offset the uploaded copy of X/Y (FVF 2C4
+            //  words 0/1, 40-byte stride) into canvas coordinates.
+            // NEW HOST (R30 perf_renderer): the offset is applied to the captured
+            // words on their way into the upload page (one sequential write per
+            // vertex) instead of reading the words back from the write-combined
+            // (uncached) page. Same binary32 additions of the same bits.
+            auto *words = vertex_out + draw.first_vertex * 40;
+            for (const auto &vertex : c.vertices)
+            {
+                auto moved = vertex.words;
+                const float x = std::bit_cast<float>(moved[0]) + canvas_offset_x;
+                const float y = std::bit_cast<float>(moved[1]) + canvas_offset_y;
+                moved[0] = std::bit_cast<std::uint32_t>(x);
+                moved[1] = std::bit_cast<std::uint32_t>(y);
+                std::memcpy(words, moved.data(), 40);
+                words += 40;
+            }
+        }
+        bytes.vertex += n;
+        bytes.index += draw.index_count * 2; // captured WORD payload / fan expansion, as before
+        if (!draw.uses_indices)
+            continue;
+        // Absolute R32 indices into this recording's single vertex region.
+        const auto base = static_cast<std::uint32_t>(draw.first_vertex);
+        auto *out = index_out + draw.first_index;
+        if (c.type == 6)
+        {
+            const auto used = c.indexed ? c.indices.size() : c.vertices.size();
+            const auto at = [&](std::size_t i) -> std::uint32_t {
+                return base + (c.indexed ? c.indices[i] : static_cast<std::uint32_t>(i));
+            };
+            const auto behind = [&](std::size_t i) { return !(std::bit_cast<float>(c.vertices[i].words[3]) > 0); };
+            for (std::size_t i = 1; i + 1 < used; ++i)
+            {
+                if (draw.drop_nonpositive_rhw && (behind(0) || behind(i) || behind(i + 1)))
+                { // PORT-FIX-012: zero-area, same index count
+                    *out++ = at(0);
+                    *out++ = at(0);
+                    *out++ = at(0);
+                    continue;
+                }
+                *out++ = at(0);
+                *out++ = at(i);
+                *out++ = at(i + 1);
+            }
+        }
+        else
+            for (const auto index : c.indices)
+                *out++ = base + index;
+    }
+    return bytes;
 }
 } // namespace sgn

@@ -367,16 +367,6 @@ D3D12_PRIMITIVE_TOPOLOGY topology(std::uint32_t type)
                        : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 }
 using TexturePair = std::array<const PolygonGpuTexture *, 2>;
-// NEW HOST (R30 perf_renderer) finiteness of a binary32 word without the CRT
-// classification call: finite exactly when the exponent is not all ones, which
-// is std::isfinite(std::bit_cast<float>(word)) for every one of the 2^32 words.
-constexpr bool finite_word(std::uint32_t word) noexcept
-{
-    return (word & 0x7F800000u) != 0x7F800000u;
-}
-static_assert(finite_word(0x00000000u) && finite_word(0x80000001u) && finite_word(0x7F7FFFFFu) &&
-              !finite_word(0x7F800000u) && !finite_word(0xFF800000u) && !finite_word(0x7FC00000u) &&
-              !finite_word(0xFFFFFFFFu));
 // NEW HOST (R30 perf_renderer) open-addressing index from a 64-bit key to a
 // 32-bit value, replacing the per-frame std::map/std::unordered_map scratch
 // (one heap node per insert). clear() is O(1) (generation stamps) and keeps
@@ -843,68 +833,13 @@ FrameView frame_view(std::uint32_t width, std::uint32_t height, const PolygonLog
     return {viewport, D3D12_RECT{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)}};
 }
 // Vertex payload (with the R20 canvas offset) and absolute R32 indices of the planned draws.
+// Fase 4.1: the geometry writer is polygon_plan.hpp's, shared with the other backends.
 void write_polygon_geometry(const std::vector<PlannedDraw> &draws, std::byte *vertex_out, std::uint32_t *index_out,
                             float canvas_offset_x, float canvas_offset_y, PolygonGpuRecording &result)
 {
-    const bool offset_canvas = canvas_offset_x != 0.0f || canvas_offset_y != 0.0f;
-    for (const auto &draw : draws)
-    {
-        const auto &c = *draw.source;
-        const auto n = c.vertices.size() * 40;
-        if (n && !offset_canvas)
-            std::memcpy(vertex_out + draw.first_vertex * 40, c.vertices.data(), n);
-        else if (n)
-        {
-            // NEW HOST (R20) canvas: offset the uploaded copy of X/Y (FVF 2C4
-            //  words 0/1, 40-byte stride) into canvas coordinates.
-            // NEW HOST (R30 perf_renderer): the offset is applied to the captured
-            // words on their way into the upload page (one sequential write per
-            // vertex) instead of reading the words back from the write-combined
-            // (uncached) page. Same binary32 additions of the same bits.
-            auto *words = vertex_out + draw.first_vertex * 40;
-            for (const auto &vertex : c.vertices)
-            {
-                auto moved = vertex.words;
-                const float x = std::bit_cast<float>(moved[0]) + canvas_offset_x;
-                const float y = std::bit_cast<float>(moved[1]) + canvas_offset_y;
-                moved[0] = std::bit_cast<std::uint32_t>(x);
-                moved[1] = std::bit_cast<std::uint32_t>(y);
-                std::memcpy(words, moved.data(), 40);
-                words += 40;
-            }
-        }
-        result.vertex_bytes += n;
-        result.index_bytes += draw.index_count * 2; // captured WORD payload / fan expansion, as before
-        if (!draw.uses_indices)
-            continue;
-        // Absolute R32 indices into this recording's single vertex region.
-        const auto base = static_cast<std::uint32_t>(draw.first_vertex);
-        auto *out = index_out + draw.first_index;
-        if (c.type == 6)
-        {
-            const auto used = c.indexed ? c.indices.size() : c.vertices.size();
-            const auto at = [&](std::size_t i) -> std::uint32_t {
-                return base + (c.indexed ? c.indices[i] : static_cast<std::uint32_t>(i));
-            };
-            const auto behind = [&](std::size_t i) { return !(std::bit_cast<float>(c.vertices[i].words[3]) > 0); };
-            for (std::size_t i = 1; i + 1 < used; ++i)
-            {
-                if (draw.drop_nonpositive_rhw && (behind(0) || behind(i) || behind(i + 1)))
-                { // PORT-FIX-012: zero-area, same index count
-                    *out++ = at(0);
-                    *out++ = at(0);
-                    *out++ = at(0);
-                    continue;
-                }
-                *out++ = at(0);
-                *out++ = at(i);
-                *out++ = at(i + 1);
-            }
-        }
-        else
-            for (const auto index : c.indices)
-                *out++ = base + index;
-    }
+    const auto bytes = sgn::write_polygon_geometry(draws, vertex_out, index_out, canvas_offset_x, canvas_offset_y);
+    result.vertex_bytes += bytes.vertex;
+    result.index_bytes += bytes.index;
 }
 // NEW HOST (R33) per planned draw of a re-projected frame: its re-projection PSO
 // (the same key with the re-projection VS), the moving bits of its slots, its
@@ -1961,14 +1896,8 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
                 // Planned exactly like a draw of this type/flags/viewport; only
                 // the vertex payload checks are absent (the payload is GPU-side).
                 const auto &r = *insertion.draw;
-                require(r.type == 2 || r.type == 4 || r.type == 5 || r.type == 6,
-                        "polygon draw FVF/topology outside source subset");
-                require(r.type != 2 || r.flags == 0x14, "polygon line list outside source431F10/431830 domain");
-                require(r.flags == 0x1c || r.flags == 0x14 || r.flags == 0, "polygon draw flags outside source subset");
-                require(r.viewport.full_width == static_cast<std::int32_t>(logical.width) &&
-                            r.viewport.full_height == static_cast<std::int32_t>(logical.height),
-                        retained_canvas ? "polygon retained canvas differs from captured projection"
-                                        : "polygon frame must be projected for the actual target size");
+                validate_polygon_insertion_draw(r.type, r.flags, r.viewport, logical.width, logical.height,
+                                                retained_canvas.has_value()); // Fase 4.1: shared checks
                 auto &plan = plan_state();
                 PlannedDraw draw{};
                 draw.pipeline = plan.key;
@@ -2026,17 +1955,8 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
             else
             {
                 const auto &c = std::get<CapturedPolygonDraw>(command);
-                require(c.fvf == 0x2c4 && (c.type == 2 || c.type == 4 || c.type == 5 || c.type == 6),
-                        "polygon draw FVF/topology outside source subset");
-                require(c.type != 2 || (!c.indexed && (c.vertices.size() == 2 || c.vertices.size() == 8) &&
-                                        c.indices.empty() && c.flags == 0x14),
-                        "polygon line list outside source431F10/431830 domain");
-                require(c.flags == 0x1c || c.flags == 0x14 || c.flags == 0, "polygon draw flags outside source subset");
-                require(c.viewport.full_width == static_cast<std::int32_t>(logical.width) &&
-                            c.viewport.full_height == static_cast<std::int32_t>(logical.height),
-                        retained_canvas ? "polygon retained canvas differs from captured projection"
-                                        : "polygon frame must be projected for the actual target size");
-                require(c.vertices.size() <= 65536, "polygon draw exceeds WORD vertex domain");
+                // Fase 4.1: shared checks (polygon_plan.cpp), before the state plan as before.
+                validate_polygon_draw_header(c, logical.width, logical.height, retained_canvas.has_value());
                 auto &plan = plan_state();
                 PlannedDraw draw{};
                 draw.source = &c;
@@ -2047,68 +1967,21 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
                 draw.pipeline.topology = c.type == 2 ? 2u : 3u;
                 draw.constants = plan.constants;
                 draw.textures = plan.textures;
-                const auto &k = draw.constants;
-                const auto used = c.indexed ? c.indices.size() : c.vertices.size();
-                // A source screen fan can retain0..2 vertices. Preserve its API
-                // command and payload; expansion below yields zero complete
-                // triangles and the indexed draw uses zero indices. No source
-                // packet is dropped or padded to a fabricated triangle.
-                require(c.type == 2 || (c.type == 4 && used % 3 == 0) || (c.type == 5 && (used == 0 || used >= 3)) ||
-                            c.type == 6,
-                        "polygon primitive element count");
-                const auto vertex_count = c.vertices.size();
-                for (const auto index : c.indices)
-                    require(index < vertex_count, "polygon GPU index outside captured vertices");
-                const unsigned uv0 = k[6] ? 6u + 2u * k[11] : 0u, uv1 = k[7] ? 6u + 2u * k[19] : 0u;
-                // PORT-FIX-012: only the 432F60 screen fans (type 6, not indexed,
-                // flags 14h) can carry a ring point that 41E410 rejected (raw world
-                // XYZ, so RHW<=0). D3D7 drew them unclipped (DONOTCLIP); the D3D12
-                // pipeline cannot. Their triangles touching such a vertex are not
-                // rasterized; every other draw keeps the hard requirement.
-                const bool screen_fan = c.type == 6 && !c.indexed && c.flags == 0x14;
-                bool screen_flat = true; // NEW HOST (R28): every vertex at the first vertex's RHW bits
-                // NEW HOST (R30 perf_renderer): finite_word == std::isfinite(bit_cast<float>) (no CRT call).
-                for (std::size_t vertex_index = 0; vertex_index < c.vertices.size(); ++vertex_index)
-                {
-                    const auto &w = c.vertices[vertex_index].words;
-                    screen_flat = screen_flat && w[3] == c.vertices[0].words[3];
-                    for (unsigned i = 0; i < 4; ++i)
-                        require(finite_word(w[i]), "nonfinite polygon GPU XYZRHW");
-                    if (!(std::bit_cast<float>(w[3]) > 0))
-                    {
-                        if (screen_fan)
-                        {
-                            draw.drop_nonpositive_rhw = true;
-                            continue;
-                        }
-                        char detail[256];
-                        std::snprintf(detail, sizeof detail,
-                                      "polygon GPU requires positive reciprocal W (command %zu, type %u, flags %02X, "
-                                      "vertex %zu/%zu, XYZRHW %08X %08X %08X %08X)",
-                                      command_index, unsigned(c.type), unsigned(c.flags), vertex_index,
-                                      c.vertices.size(), unsigned(w[0]), unsigned(w[1]), unsigned(w[2]),
-                                      unsigned(w[3]));
-                        require(false, detail);
-                    }
-                    if (uv0)
-                        require(finite_word(w[uv0]) && finite_word(w[uv0 + 1]),
-                                "polygon GPU active UV pair is nonfinite");
-                    if (uv1)
-                        require(finite_word(w[uv1]) && finite_word(w[uv1 + 1]),
-                                "polygon GPU active UV pair is nonfinite");
-                }
+                // Fase 4.1: shared payload checks and facts (polygon_plan.cpp), after the state plan as before.
+                const auto payload = check_polygon_draw_payload(c, draw.constants, command_index);
+                draw.drop_nonpositive_rhw = payload.drop_nonpositive_rhw;
                 // NEW HOST (R28): perspective (world) draws only; screen-flat 2D keeps the default PS.
-                draw.pipeline.smooth_magnification = plan.smooth_eligible && !screen_flat ? 1u : 0u;
-                const std::size_t fan_count = c.type == 6 && used > 2 ? (used - 2) * 3 : 0;
+                draw.pipeline.smooth_magnification = plan.smooth_eligible && !payload.screen_flat ? 1u : 0u;
+                const auto vertex_count = c.vertices.size();
                 // Pre-R19 upload accounting, kept for the identical host bound below.
                 bytes += vertex_count * 40;
-                draw.index_count = c.type == 6 ? fan_count : c.indices.size();
+                draw.index_count = payload.index_count;
                 bytes += (draw.index_count * 2 + 3) & ~std::size_t(3);
                 require(bytes <= 256 * 1024 * 1024, "polygon GPU frame upload exceeds host safety bound");
                 require(draws.size() < polygon_gpu_srv_draw_limit, "polygon GPU frame exceeds SRV descriptor limit");
                 draw.first_vertex = vertices_total;
                 vertices_total += vertex_count;
-                draw.uses_indices = c.indexed || c.type == 6;
+                draw.uses_indices = payload.uses_indices;
                 if (draw.uses_indices)
                 {
                     draw.first_index = indices_total;

@@ -1,6 +1,7 @@
 #include "sgn/polygon_plan.hpp"
 #include "sgn/format_require.hpp"
 #include <bit>
+#include <cstdio>
 
 // NEW, porting macOS/Linux (Fase 4.1): see include/sgn/polygon_plan.hpp. The bodies are those of
 // polygon_d3d12.cpp's plan_state, validate_stage and sampler, in the same order; only the D3D12
@@ -141,5 +142,94 @@ PolygonStatePlan plan_polygon_state(const PolygonDeviceState &state, float canva
     plan.coverage_capable =
         k[2] == 1 && plan.key.blend_enabled == 0 && (k[4] == 2 || k[4] == 4 || k[4] == 5 || k[4] == 7);
     return plan;
+}
+
+void validate_polygon_draw_header(const CapturedPolygonDraw &c, std::uint32_t logical_width,
+                                  std::uint32_t logical_height, bool retained_canvas)
+{
+    require(c.fvf == 0x2c4 && (c.type == 2 || c.type == 4 || c.type == 5 || c.type == 6),
+            "polygon draw FVF/topology outside source subset");
+    require(c.type != 2 || (!c.indexed && (c.vertices.size() == 2 || c.vertices.size() == 8) && c.indices.empty() &&
+                            c.flags == 0x14),
+            "polygon line list outside source431F10/431830 domain");
+    require(c.flags == 0x1c || c.flags == 0x14 || c.flags == 0, "polygon draw flags outside source subset");
+    require(c.viewport.full_width == static_cast<std::int32_t>(logical_width) &&
+                c.viewport.full_height == static_cast<std::int32_t>(logical_height),
+            retained_canvas ? "polygon retained canvas differs from captured projection"
+                            : "polygon frame must be projected for the actual target size");
+    require(c.vertices.size() <= 65536, "polygon draw exceeds WORD vertex domain");
+}
+
+void validate_polygon_insertion_draw(std::uint32_t type, std::uint32_t flags, const retail::ViewportState &viewport,
+                                     std::uint32_t logical_width, std::uint32_t logical_height, bool retained_canvas)
+{
+    // Planned exactly like a draw of this type/flags/viewport; only
+    // the vertex payload checks are absent (the payload is GPU-side).
+    require(type == 2 || type == 4 || type == 5 || type == 6, "polygon draw FVF/topology outside source subset");
+    require(type != 2 || flags == 0x14, "polygon line list outside source431F10/431830 domain");
+    require(flags == 0x1c || flags == 0x14 || flags == 0, "polygon draw flags outside source subset");
+    require(viewport.full_width == static_cast<std::int32_t>(logical_width) &&
+                viewport.full_height == static_cast<std::int32_t>(logical_height),
+            retained_canvas ? "polygon retained canvas differs from captured projection"
+                            : "polygon frame must be projected for the actual target size");
+}
+
+PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &c, const std::array<std::uint32_t, 24> &k,
+                                              std::size_t command_index)
+{
+    PolygonDrawPayload payload;
+    const auto used = c.indexed ? c.indices.size() : c.vertices.size();
+    payload.used = used;
+    // A source screen fan can retain0..2 vertices. Preserve its API
+    // command and payload; expansion below yields zero complete
+    // triangles and the indexed draw uses zero indices. No source
+    // packet is dropped or padded to a fabricated triangle.
+    require(c.type == 2 || (c.type == 4 && used % 3 == 0) || (c.type == 5 && (used == 0 || used >= 3)) || c.type == 6,
+            "polygon primitive element count");
+    const auto vertex_count = c.vertices.size();
+    for (const auto index : c.indices)
+        require(index < vertex_count, "polygon GPU index outside captured vertices");
+    const unsigned uv0 = k[6] ? 6u + 2u * k[11] : 0u, uv1 = k[7] ? 6u + 2u * k[19] : 0u;
+    // PORT-FIX-012: only the 432F60 screen fans (type 6, not indexed,
+    // flags 14h) can carry a ring point that 41E410 rejected (raw world
+    // XYZ, so RHW<=0). D3D7 drew them unclipped (DONOTCLIP); the D3D12
+    // pipeline cannot. Their triangles touching such a vertex are not
+    // rasterized; every other draw keeps the hard requirement.
+    const bool screen_fan = c.type == 6 && !c.indexed && c.flags == 0x14;
+    bool screen_flat = true; // NEW HOST (R28): every vertex at the first vertex's RHW bits
+    // NEW HOST (R30 perf_renderer): finite_word == std::isfinite(bit_cast<float>) (no CRT call).
+    for (std::size_t vertex_index = 0; vertex_index < c.vertices.size(); ++vertex_index)
+    {
+        const auto &w = c.vertices[vertex_index].words;
+        screen_flat = screen_flat && w[3] == c.vertices[0].words[3];
+        for (unsigned i = 0; i < 4; ++i)
+            require(polygon_finite_word(w[i]), "nonfinite polygon GPU XYZRHW");
+        if (!(std::bit_cast<float>(w[3]) > 0))
+        {
+            if (screen_fan)
+            {
+                payload.drop_nonpositive_rhw = true;
+                continue;
+            }
+            char detail[256];
+            std::snprintf(detail, sizeof detail,
+                          "polygon GPU requires positive reciprocal W (command %zu, type %u, flags %02X, "
+                          "vertex %zu/%zu, XYZRHW %08X %08X %08X %08X)",
+                          command_index, unsigned(c.type), unsigned(c.flags), vertex_index, c.vertices.size(),
+                          unsigned(w[0]), unsigned(w[1]), unsigned(w[2]), unsigned(w[3]));
+            require(false, detail);
+        }
+        if (uv0)
+            require(polygon_finite_word(w[uv0]) && polygon_finite_word(w[uv0 + 1]),
+                    "polygon GPU active UV pair is nonfinite");
+        if (uv1)
+            require(polygon_finite_word(w[uv1]) && polygon_finite_word(w[uv1 + 1]),
+                    "polygon GPU active UV pair is nonfinite");
+    }
+    payload.screen_flat = screen_flat;
+    const std::size_t fan_count = c.type == 6 && used > 2 ? (used - 2) * 3 : 0;
+    payload.index_count = c.type == 6 ? fan_count : c.indices.size();
+    payload.uses_indices = c.indexed || c.type == 6;
+    return payload;
 }
 } // namespace sgn
