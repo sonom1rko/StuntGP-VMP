@@ -181,6 +181,50 @@ int main()
     std::memcpy(&x0, vertices.data() + 4 * 40, 4);
     require(x0 == f(5.0f), "no offset: captured words copied");
 
+    // The frame walk: state changes reach the following draws, offsets accumulate, each draw
+    // gets its plan, the texture lookup runs once per state, GPU insertions are refused.
+    {
+        PolygonDeviceState state;
+        for (auto [i, v] : std::initializer_list<std::pair<unsigned, std::uint32_t>>{
+                 {4, 1}, {8, 3}, {9, 2}, {28, 0}, {41, 0}, {22, 1}, {7, 0}, {14, 0}, {23, 4}, {27, 0},
+                 {19, 2}, {20, 1}, {15, 0}, {24, 0}, {25, 8}, {29, 0}})
+            state.render[i] = v;
+        for (unsigned stage = 0; stage < 2; ++stage)
+            for (auto [i, v] : std::initializer_list<std::pair<unsigned, std::uint32_t>>{
+                     {1, 1}, {2, 2}, {3, 0}, {4, 4}, {5, 2}, {6, 0}, {11, 0}, {13, 3}, {14, 3}, {16, 1}, {17, 1}, {18, 1}})
+                state.stage[stage][i] = v;
+        state.texture[0] = state.texture[1] = 0;
+        CapturedPolygonFrame frame;
+        frame.commands.emplace_back(tri);
+        frame.commands.emplace_back(CapturedRenderState{22, 3});
+        frame.commands.emplace_back(CapturedTextureStageState{0, 1, 4});
+        frame.commands.emplace_back(CapturedTexture{0, 7});
+        frame.commands.emplace_back(tri);
+        frame.commands.emplace_back(tri); // same state
+        frame.commands.emplace_back(fan);
+        frame.commands.emplace_back(CapturedTexture{0, 7}); // no change: no new plan
+        frame.commands.emplace_back(tri);
+        const PolygonFrameTarget target{640, 480, 640.0f, 480.0f, false, false};
+        std::vector<std::uint32_t> looked_up;
+        const auto plan = plan_polygon_frame(frame, state, target, [&](std::uint32_t t) { looked_up.push_back(t); });
+        require(plan.draws.size() == 5 && plan.vertices == 3 + 3 + 3 + 4 + 3 && plan.indices == 6, "frame totals");
+        require(plan.draws[0].pipeline.cull == 1 && plan.draws[1].pipeline.cull == 3, "a state change reaches later draws");
+        require(plan.draws[0].textures[0] == 0 && plan.draws[1].textures[0] == 7 && plan.draws[1].samplers[0].has_value(),
+                "texture and sampler of the draw's state");
+        require(plan.draws[1].first_vertex == 3 && plan.draws[3].first_vertex == 9 && plan.draws[4].first_vertex == 13 &&
+                    plan.draws[3].uses_indices && plan.draws[3].index_count == 6 && plan.draws[3].first_index == 0,
+                "offsets accumulate");
+        require(plan.draws[3].drop_nonpositive_rhw && plan.draws[0].pipeline.topology == 3, "payload facts reach the draw");
+        require(looked_up == std::vector<std::uint32_t>{7}, "the plan is recomputed only after a change");
+        require(plan.final_state.render[22] == 3u && plan.final_state.texture[0] == 7u && state.render[22] == 1u,
+                "final state returned, initial state untouched");
+        auto with_insertion = CapturedPolygonFrame{};
+        with_insertion.gpu_insertions.emplace_back();
+        require(failure([&] { (void)plan_polygon_frame(with_insertion, state, target, [](std::uint32_t) {}); }) ==
+                    "polygon GPU insertions are not planned on this backend",
+                "GPU insertions refused");
+    }
+
     std::cout << "{\"passed\":" << (failures == 0 ? "true" : "false") << "}\n";
     return failures == 0 ? 0 : 1;
 }

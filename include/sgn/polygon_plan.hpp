@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <vector>
 
 // NEW, porting macOS/Linux (Fase 4.1): the API-neutral fixed-function plan of the polygon
 // recorder. Extracted from polygon_d3d12.cpp (plan_state, validate_stage, sampler) so that
@@ -117,6 +118,39 @@ struct PolygonDrawPayload
 };
 PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &, const std::array<std::uint32_t, 24> &constants,
                                               std::size_t command_index);
+
+// One planned draw of a frame, and the plan of a whole captured frame: the state walk of the
+// recorder (commands change the device state, each draw takes the state's plan) as a backend
+// without D3D12's own recording loop uses it. GPU insertions (R19, gpu_world) are not planned here:
+// a frame that carries them is refused. The R23/R28 variants stay 0 in the keys (the capable
+// flags tell a backend when it may select them).
+struct PolygonPlannedDraw
+{
+    const CapturedPolygonDraw *source{};
+    std::uint32_t type{};
+    PolygonPipelineKey pipeline{}; // topology: 2 lines, 3 triangles
+    std::array<std::uint32_t, 24> constants{};
+    std::array<std::uint32_t, 2> textures{};
+    std::array<std::optional<PolygonSamplerRequest>, 2> samplers;
+    std::size_t first_vertex{}, first_index{}, index_count{};
+    bool uses_indices{}, drop_nonpositive_rhw{}, screen_flat{}, smooth_capable{}, coverage_capable{};
+};
+struct PolygonFramePlan
+{
+    std::vector<PolygonPlannedDraw> draws;
+    std::size_t vertices{}, indices{}; // totals of the recording's vertex and index regions
+    PolygonDeviceState final_state;
+};
+struct PolygonFrameTarget
+{
+    std::uint32_t logical_width{}, logical_height{}; // the extent the frame was projected for
+    float canvas_width{}, canvas_height{};           // == logical unless a widescreen canvas
+    bool retained_canvas{};
+    bool precise{};
+};
+PolygonFramePlan plan_polygon_frame(const CapturedPolygonFrame &, const PolygonDeviceState &initial,
+                                    const PolygonFrameTarget &,
+                                    const std::function<void(std::uint32_t token)> &check_texture);
 
 // The recording's vertex region (FVF 0x2C4, 40 bytes per vertex, X/Y moved by the canvas offset)
 // and its absolute 32-bit index region, for every draw with a source: Draw has source,

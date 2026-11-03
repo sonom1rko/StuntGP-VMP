@@ -14,6 +14,12 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <tuple>
+
+// SPIR-V of the fixed-function shader: the HLSL text of polygon_d3d12.cpp, extracted and compiled
+// by glslang at build time (cmake/platform_sdl3.cmake).
+#include "polygon_ps_spv.h"
+#include "polygon_vs_spv.h"
 
 // NEW, porting macOS/Linux (Fase 4.2): see include/sgn/render/vulkan_backend.hpp.
 namespace sgn::render
@@ -260,7 +266,7 @@ void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageL
     dependency.pImageMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(cmd, &dependency);
 }
-void begin_rendering(VkCommandBuffer cmd, VkImageView view, VkExtent2D extent, RenderColor clear)
+void begin_rendering(VkCommandBuffer cmd, VkImageView view, VkImageView depth_view, VkExtent2D extent, RenderColor clear)
 {
     auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
     color.imageView = view;
@@ -273,15 +279,23 @@ void begin_rendering(VkCommandBuffer cmd, VkImageView view, VkExtent2D extent, R
     info.layerCount = 1;
     info.colorAttachmentCount = 1;
     info.pColorAttachments = &color;
+    auto depth = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+    depth.imageView = depth_view;
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // never read after the frame
+    depth.clearValue.depthStencil = {1.0f, 0};
+    info.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &info);
 }
-VkImageView make_view(VkDevice device, VkImage image, VkFormat format, std::uint32_t levels = 1)
+VkImageView make_view(VkDevice device, VkImage image, VkFormat format, std::uint32_t levels = 1,
+                      VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT)
 {
     auto info = vk<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
     info.image = image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D;
     info.format = format;
-    info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+    info.subresourceRange = {aspect, 0, levels, 0, 1};
     VkImageView view{};
     check(vkCreateImageView(device, &info, nullptr, &view), "vkCreateImageView");
     return view;
@@ -627,6 +641,408 @@ class TextureStore
     {
         return samplers_.size();
     }
+    VkImageView view(RenderTexture texture) const
+    {
+        return find(texture).view;
+    }
+    VmaAllocator allocator() const noexcept
+    {
+        return allocator_;
+    }
+};
+
+// Draws planned frames: the fixed-function pipelines (one per pipeline key and primitive, created
+// on first use), the depth buffer (D32, as the D3D12 renderer), and per frame in flight a
+// geometry buffer and descriptor pools. A draw binds its pipeline, a descriptor set of its two
+// textures and samplers, and the 24 plan constants as push constants.
+class PolygonRenderer
+{
+    using PipelineId = std::tuple<PolygonPipelineKey, std::uint32_t>; // key, primitive type
+    using SetId = std::tuple<VkImageView, VkImageView, VkSampler, VkSampler>;
+    struct FrameData
+    {
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        void *mapped{};
+        VkDeviceSize capacity{};
+        std::vector<VkDescriptorPool> pools;
+        std::size_t pool{};
+        std::map<SetId, VkDescriptorSet> sets;
+    };
+    const Context *c_{};
+    TextureStore *store_{};
+    VkFormat color_format_{};
+    VkShaderModule vs_{}, ps_{};
+    VkDescriptorSetLayout set_layout_{};
+    VkPipelineLayout layout_{};
+    std::map<PipelineId, VkPipeline> pipelines_;
+    std::array<FrameData, Frames::count> frames_;
+    RenderTexture blank_{};
+    VkImage depth_{};
+    VmaAllocation depth_allocation_{};
+    VkImageView depth_view_{};
+    VkExtent2D depth_extent_{};
+    static constexpr VkFormat depth_format = VK_FORMAT_D32_SFLOAT;
+
+    VkShaderModule module(const std::uint32_t *code, std::size_t bytes)
+    {
+        auto info = vk<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+        info.codeSize = bytes;
+        info.pCode = code;
+        VkShaderModule out{};
+        check(vkCreateShaderModule(c_->device, &info, nullptr, &out), "vkCreateShaderModule");
+        return out;
+    }
+    static VkBlendFactor blend_factor(std::uint32_t d3d) noexcept
+    {
+        switch (d3d)
+        {
+        case 1: return VK_BLEND_FACTOR_ZERO;
+        case 2: return VK_BLEND_FACTOR_ONE;
+        case 3: return VK_BLEND_FACTOR_SRC_COLOR;
+        case 4: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        case 5: return VK_BLEND_FACTOR_SRC_ALPHA;
+        case 6: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        case 7: return VK_BLEND_FACTOR_DST_ALPHA;
+        case 8: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+        case 9: return VK_BLEND_FACTOR_DST_COLOR;
+        default: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+        }
+    }
+    // As describe_pipeline: colour factors on the alpha channel use their alpha form.
+    static std::uint32_t alpha_blend(std::uint32_t v) noexcept
+    {
+        return v == 3 ? 5 : v == 4 ? 6 : v == 9 ? 7 : v == 10 ? 8 : v;
+    }
+    VkPipeline pipeline(const PolygonPipelineKey &key, std::uint32_t type)
+    {
+        const PipelineId id{key, type == 2 || type == 5 ? type : 4u};
+        if (const auto found = pipelines_.find(id); found != pipelines_.end())
+            return found->second;
+        VkPipelineShaderStageCreateInfo stages[2]{
+            vk<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO),
+            vk<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)};
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = vs_;
+        stages[0].pName = "vs";
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = ps_;
+        stages[1].pName = "ps";
+        // FVF 0x2C4: XYZRHW, diffuse, specular, two UV pairs; 40 bytes.
+        const VkVertexInputBindingDescription binding{0, 40, VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputAttributeDescription attributes[4]{{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+                                                              {1, 0, VK_FORMAT_R32_UINT, 16},
+                                                              {2, 0, VK_FORMAT_R32_UINT, 20},
+                                                              {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}};
+        auto input = vk<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+        input.vertexBindingDescriptionCount = 1;
+        input.pVertexBindingDescriptions = &binding;
+        input.vertexAttributeDescriptionCount = 4;
+        input.pVertexAttributeDescriptions = attributes;
+        auto assembly =
+            vk<VkPipelineInputAssemblyStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+        assembly.topology = type == 2   ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                            : type == 5 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+                                        : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        // Metal always restarts a strip at index 0xFFFFFFFF, so MoltenVK refuses "disabled" here.
+        // Harmless everywhere: a recording's indices stay far below that value.
+        assembly.primitiveRestartEnable = type == 5 ? VK_TRUE : VK_FALSE;
+        auto viewport = vk<VkPipelineViewportStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
+        viewport.viewportCount = viewport.scissorCount = 1;
+        auto raster =
+            vk<VkPipelineRasterizationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.lineWidth = 1.0f;
+        // D3D7 CULL: 1 none, 2 clockwise, 3 counter-clockwise triangles are removed (as seen on
+        // screen). The viewport below keeps D3D's screen orientation.
+        raster.cullMode = key.cull == 1 ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+        raster.frontFace = key.cull == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+        auto multisample =
+            vk<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        auto depth = vk<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
+        depth.depthTestEnable = key.z ? VK_TRUE : VK_FALSE;
+        depth.depthWriteEnable = key.zwrite ? VK_TRUE : VK_FALSE;
+        depth.depthCompareOp = VkCompareOp(key.zfunc - 1); // D3D 1..8 = NEVER..ALWAYS, Vulkan 0..7
+        VkPipelineColorBlendAttachmentState blend{};
+        blend.blendEnable = key.blend_enabled ? VK_TRUE : VK_FALSE;
+        blend.srcColorBlendFactor = blend_factor(key.source);
+        blend.dstColorBlendFactor = blend_factor(key.destination);
+        blend.colorBlendOp = VK_BLEND_OP_ADD;
+        blend.srcAlphaBlendFactor = blend_factor(alpha_blend(key.source));
+        blend.dstAlphaBlendFactor = blend_factor(alpha_blend(key.destination));
+        blend.alphaBlendOp = VK_BLEND_OP_ADD;
+        blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                               VK_COLOR_COMPONENT_A_BIT;
+        auto color = vk<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
+        color.attachmentCount = 1;
+        color.pAttachments = &blend;
+        const VkDynamicState dynamics[2]{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        auto dynamic = vk<VkPipelineDynamicStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO);
+        dynamic.dynamicStateCount = 2;
+        dynamic.pDynamicStates = dynamics;
+        auto rendering = vk<VkPipelineRenderingCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachmentFormats = &color_format_;
+        rendering.depthAttachmentFormat = depth_format;
+        auto info = vk<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering);
+        info.stageCount = 2;
+        info.pStages = stages;
+        info.pVertexInputState = &input;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &multisample;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &color;
+        info.pDynamicState = &dynamic;
+        info.layout = layout_;
+        VkPipeline created{};
+        check(vkCreateGraphicsPipelines(c_->device, VK_NULL_HANDLE, 1, &info, nullptr, &created),
+              "vkCreateGraphicsPipelines");
+        pipelines_.emplace(id, created);
+        return created;
+    }
+    VkDescriptorPool new_pool()
+    {
+        const VkDescriptorPoolSize sizes[2]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * 1024},
+                                            {VK_DESCRIPTOR_TYPE_SAMPLER, 2 * 1024}};
+        auto info = vk<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+        info.maxSets = 1024;
+        info.poolSizeCount = 2;
+        info.pPoolSizes = sizes;
+        VkDescriptorPool pool{};
+        check(vkCreateDescriptorPool(c_->device, &info, nullptr, &pool), "vkCreateDescriptorPool");
+        return pool;
+    }
+    VkDescriptorSet descriptor_set(FrameData &frame, const SetId &id)
+    {
+        if (const auto found = frame.sets.find(id); found != frame.sets.end())
+            return found->second;
+        auto alloc = vk<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &set_layout_;
+        VkDescriptorSet set{};
+        for (;;)
+        {
+            if (frame.pool == frame.pools.size())
+                frame.pools.push_back(new_pool());
+            alloc.descriptorPool = frame.pools[frame.pool];
+            const auto result = vkAllocateDescriptorSets(c_->device, &alloc, &set);
+            if (result == VK_SUCCESS)
+                break;
+            if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
+                check(result, "vkAllocateDescriptorSets");
+            ++frame.pool;
+        }
+        const VkDescriptorImageInfo images[4]{{VK_NULL_HANDLE, std::get<0>(id), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                              {VK_NULL_HANDLE, std::get<1>(id), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                              {std::get<2>(id), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
+                                              {std::get<3>(id), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}};
+        std::array<VkWriteDescriptorSet, 4> writes{};
+        for (std::uint32_t i = 0; i < 4; ++i)
+        {
+            writes[i] = vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+            writes[i].dstSet = set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
+            writes[i].pImageInfo = &images[i];
+        }
+        vkUpdateDescriptorSets(c_->device, 4, writes.data(), 0, nullptr);
+        frame.sets.emplace(id, set);
+        return set;
+    }
+    void release_depth()
+    {
+        if (!depth_)
+            return;
+        vkDestroyImageView(c_->device, depth_view_, nullptr);
+        vmaDestroyImage(store_->allocator(), depth_, depth_allocation_);
+        depth_ = {};
+        depth_view_ = {};
+        depth_extent_ = {};
+    }
+
+  public:
+    void create(const Context &c, TextureStore &store, VkFormat color_format)
+    {
+        c_ = &c;
+        store_ = &store;
+        color_format_ = color_format;
+        vs_ = module(sgn_polygon_vs, sizeof(sgn_polygon_vs));
+        ps_ = module(sgn_polygon_ps, sizeof(sgn_polygon_ps));
+        std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
+        for (std::uint32_t i = 0; i < 4; ++i)
+        {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        auto set = vk<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+        set.bindingCount = 4;
+        set.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(c.device, &set, nullptr, &set_layout_), "vkCreateDescriptorSetLayout");
+        const VkPushConstantRange constants{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96};
+        auto layout = vk<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+        layout.setLayoutCount = 1;
+        layout.pSetLayouts = &set_layout_;
+        layout.pushConstantRangeCount = 1;
+        layout.pPushConstantRanges = &constants;
+        check(vkCreatePipelineLayout(c.device, &layout, nullptr, &layout_), "vkCreatePipelineLayout");
+        // An inactive stage still needs a valid image: one white texel, never read by the shader.
+        const std::uint16_t white = 0xFFFF;
+        blank_ = store.upload(1, 1, std::span(&white, 1), {});
+    }
+    void destroy()
+    {
+        if (!c_)
+            return;
+        release_depth();
+        for (auto &frame : frames_)
+        {
+            if (frame.buffer)
+                vmaDestroyBuffer(store_->allocator(), frame.buffer, frame.allocation);
+            for (auto pool : frame.pools)
+                vkDestroyDescriptorPool(c_->device, pool, nullptr);
+        }
+        for (auto &[id, pipeline] : pipelines_)
+            vkDestroyPipeline(c_->device, pipeline, nullptr);
+        vkDestroyPipelineLayout(c_->device, layout_, nullptr);
+        vkDestroyDescriptorSetLayout(c_->device, set_layout_, nullptr);
+        vkDestroyShaderModule(c_->device, vs_, nullptr);
+        vkDestroyShaderModule(c_->device, ps_, nullptr);
+        c_ = nullptr;
+    }
+    // The depth buffer of a target size. Replacing it waits for the GPU.
+    VkImageView depth_view(VkExtent2D extent)
+    {
+        if (depth_ && depth_extent_.width == extent.width && depth_extent_.height == extent.height)
+            return depth_view_;
+        vkDeviceWaitIdle(c_->device);
+        release_depth();
+        auto image = vk<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = depth_format;
+        image.extent = {extent.width, extent.height, 1};
+        image.mipLevels = image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        VmaAllocationCreateInfo memory{};
+        memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        check(vmaCreateImage(store_->allocator(), &image, &memory, &depth_, &depth_allocation_, nullptr),
+              "vmaCreateImage (depth)");
+        depth_view_ = make_view(c_->device, depth_, depth_format, 1, VK_IMAGE_ASPECT_DEPTH_BIT);
+        depth_extent_ = extent;
+        return depth_view_;
+    }
+    // Before rendering: the depth buffer leaves the previous frame's writes behind (its contents
+    // are cleared), and its descriptors and geometry of this frame slot are free again (the
+    // slot's fence has been waited for).
+    void begin_frame(VkCommandBuffer cmd, std::uint32_t slot)
+    {
+        auto barrier = vk<VkImageMemoryBarrier2>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = depth_;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        auto dependency = vk<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd, &dependency);
+        auto &frame = frames_[slot];
+        for (auto pool : frame.pools)
+            check(vkResetDescriptorPool(c_->device, pool, 0), "vkResetDescriptorPool");
+        frame.pool = 0;
+        frame.sets.clear();
+    }
+    void draw(VkCommandBuffer cmd, std::uint32_t slot, VkExtent2D extent, const PolygonFramePlan &plan,
+              const std::function<RenderTexture(std::uint32_t)> &texture, const PolygonRasterQuality &quality)
+    {
+        if (plan.draws.empty())
+            return;
+        auto &frame = frames_[slot];
+        // Vertices, then indices, in this frame slot's host-visible buffer.
+        const VkDeviceSize vertex_bytes = VkDeviceSize(plan.vertices) * 40, index_at = (vertex_bytes + 3) & ~VkDeviceSize(3);
+        const VkDeviceSize bytes = std::max<VkDeviceSize>(index_at + VkDeviceSize(plan.indices) * 4, 4);
+        if (bytes > frame.capacity)
+        {
+            if (frame.buffer)
+                vmaDestroyBuffer(store_->allocator(), frame.buffer, frame.allocation);
+            frame.buffer = {};
+            auto buffer = vk<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+            buffer.size = std::max<VkDeviceSize>(bytes * 2, 1 << 20);
+            buffer.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+            VmaAllocationCreateInfo create{};
+            create.usage = VMA_MEMORY_USAGE_AUTO;
+            create.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            VmaAllocationInfo info{};
+            check(vmaCreateBuffer(store_->allocator(), &buffer, &create, &frame.buffer, &frame.allocation, &info),
+                  "vmaCreateBuffer (geometry)");
+            frame.mapped = info.pMappedData;
+            frame.capacity = buffer.size;
+        }
+        auto *mapped = static_cast<std::byte *>(frame.mapped);
+        (void)write_polygon_geometry(plan.draws, mapped, reinterpret_cast<std::uint32_t *>(mapped + index_at), 0.0f, 0.0f);
+        check(vmaFlushAllocation(store_->allocator(), frame.allocation, 0, bytes), "vmaFlushAllocation");
+
+        // D3D's screen orientation (Y down, clip Y up) through a negative viewport height.
+        const VkViewport viewport{0.0f, float(extent.height), float(extent.width), -float(extent.height), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, extent};
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &frame.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, frame.buffer, index_at, VK_INDEX_TYPE_UINT32);
+        PolygonSamplerDesc inactive;
+        inactive.address_u = inactive.address_v = 3;
+        inactive.single_level = true;
+        const auto blank_view = store_->view(blank_);
+        const auto blank_sampler = store_->sampler(inactive);
+        VkPipeline bound{};
+        VkDescriptorSet bound_set{};
+        for (const auto &d : plan.draws)
+        {
+            std::array<VkImageView, 2> views{blank_view, blank_view};
+            std::array<VkSampler, 2> samplers{blank_sampler, blank_sampler};
+            for (unsigned stage = 0; stage < 2; ++stage)
+                if (d.textures[stage])
+                {
+                    const auto handle = texture(d.textures[stage]);
+                    views[stage] = store_->view(handle);
+                    samplers[stage] = store_->sampler(
+                        resolve_polygon_sampler(*d.samplers[stage], quality, store_->facts(handle).levels));
+                }
+            const auto wanted = pipeline(d.pipeline, d.type);
+            if (wanted != bound)
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+                bound = wanted;
+            }
+            const auto set = descriptor_set(frame, {views[0], views[1], samplers[0], samplers[1]});
+            if (set != bound_set)
+            {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+                bound_set = set;
+            }
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96,
+                               d.constants.data());
+            if (d.uses_indices)
+            {
+                if (d.index_count)
+                    vkCmdDrawIndexed(cmd, std::uint32_t(d.index_count), 1, std::uint32_t(d.first_index), 0, 0);
+            }
+            else if (!d.source->vertices.empty())
+                vkCmdDraw(cmd, std::uint32_t(d.source->vertices.size()), 1, std::uint32_t(d.first_vertex), 0);
+        }
+    }
 };
 
 class OffscreenBackend final : public IOffscreenRenderBackend
@@ -634,6 +1050,7 @@ class OffscreenBackend final : public IOffscreenRenderBackend
     Context c_;
     Frames frames_;
     TextureStore store_;
+    PolygonRenderer renderer_;
     VkImage image_{};
     VkDeviceMemory image_memory_{};
     VkImageView view_{};
@@ -701,14 +1118,23 @@ class OffscreenBackend final : public IOffscreenRenderBackend
         create_device(c_, false, {});
         frames_.create(c_);
         store_.create(c_);
+        renderer_.create(c_, store_, VK_FORMAT_R8G8B8A8_UNORM);
     }
     ~OffscreenBackend() override
     {
         if (c_.device)
             vkDeviceWaitIdle(c_.device);
         release_target();
+        renderer_.destroy();
         store_.destroy();
         frames_.destroy();
+    }
+    void draw(const PolygonFramePlan &plan, const std::function<RenderTexture(std::uint32_t)> &texture,
+              const PolygonRasterQuality &quality) override
+    {
+        if (!recording_)
+            throw VulkanError("draw outside a frame");
+        renderer_.draw(frames_.commands[0], 0, {extent_.width, extent_.height}, plan, texture, quality);
     }
     RenderTexture upload_texture(std::uint32_t width, std::uint32_t height, std::span<const std::uint16_t> pixels,
                                  const PolygonTextureProfile &profile) override
@@ -758,7 +1184,10 @@ class OffscreenBackend final : public IOffscreenRenderBackend
         transition(cmd, image_, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                    VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        begin_rendering(cmd, view_, {target.width, target.height}, clear);
+        const VkExtent2D extent{target.width, target.height};
+        const auto depth = renderer_.depth_view(extent);
+        renderer_.begin_frame(cmd, 0);
+        begin_rendering(cmd, view_, depth, extent, clear);
         recording_ = true;
         return true;
     }
@@ -813,6 +1242,7 @@ class WindowBackend final : public IRenderBackend
     VkSurfaceKHR surface_{};
     Frames frames_;
     TextureStore store_;
+    PolygonRenderer renderer_;
     VkSwapchainKHR swapchain_{};
     VkFormat format_{};
     VkExtent2D extent_{};
@@ -926,6 +1356,7 @@ class WindowBackend final : public IRenderBackend
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(window_, &w, &h);
         create_swapchain({std::uint32_t(std::max(w, 0)), std::uint32_t(std::max(h, 0))});
+        renderer_.create(c_, store_, format_);
     }
     ~WindowBackend() override
     {
@@ -934,6 +1365,7 @@ class WindowBackend final : public IRenderBackend
         release_swapchain();
         if (swapchain_)
             vkDestroySwapchainKHR(c_.device, swapchain_, nullptr);
+        renderer_.destroy();
         store_.destroy();
         frames_.destroy();
         if (surface_)
@@ -982,13 +1414,22 @@ class WindowBackend final : public IRenderBackend
         else
             check(acquired, "vkAcquireNextImageKHR");
         check(vkResetFences(c_.device, 1, &fence), "vkResetFences"); // only once work is certain
+        const auto depth = renderer_.depth_view(extent_);
         auto cmd = frames_.begin(frame_);
         transition(cmd, images_[image_], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        begin_rendering(cmd, views_[image_], extent_, clear);
+        renderer_.begin_frame(cmd, frame_);
+        begin_rendering(cmd, views_[image_], depth, extent_, clear);
         recording_ = true;
         return true;
+    }
+    void draw(const PolygonFramePlan &plan, const std::function<RenderTexture(std::uint32_t)> &texture,
+              const PolygonRasterQuality &quality) override
+    {
+        if (!recording_)
+            throw VulkanError("draw outside a frame");
+        renderer_.draw(frames_.commands[frame_], frame_, extent_, plan, texture, quality);
     }
     void end_frame() override
     {

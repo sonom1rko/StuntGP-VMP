@@ -265,4 +265,86 @@ PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &c, cons
     payload.uses_indices = c.indexed || c.type == 6;
     return payload;
 }
+
+PolygonFramePlan plan_polygon_frame(const CapturedPolygonFrame &frame, const PolygonDeviceState &initial,
+                                    const PolygonFrameTarget &target,
+                                    const std::function<void(std::uint32_t)> &check_texture)
+{
+    require(frame.gpu_insertions.empty(), "polygon GPU insertions are not planned on this backend");
+    PolygonFramePlan result;
+    auto &state = result.final_state;
+    state = initial;
+    std::optional<PolygonStatePlan> plan_cache; // recomputed only after a command that changes a value
+    std::size_t bytes = 0;
+    for (std::size_t command_index = 0; command_index < frame.commands.size(); ++command_index)
+    {
+        const auto &command = frame.commands[command_index];
+        if (const auto *render_command = std::get_if<CapturedRenderState>(&command))
+        {
+            require(render_command->state < state.render.size(), "polygon render state index");
+            auto &slot = state.render[render_command->state];
+            if (slot != render_command->value)
+            {
+                slot = render_command->value;
+                plan_cache.reset();
+            }
+        }
+        else if (const auto *stage_command = std::get_if<CapturedTextureStageState>(&command))
+        {
+            require(stage_command->stage < 2 && stage_command->state < 32, "polygon texture stage state index");
+            auto &slot = state.stage[stage_command->stage][stage_command->state];
+            if (slot != stage_command->value)
+            {
+                slot = stage_command->value;
+                plan_cache.reset();
+            }
+        }
+        else if (const auto *texture_command = std::get_if<CapturedTexture>(&command))
+        {
+            require(texture_command->stage < 2, "polygon texture stage index");
+            auto &slot = state.texture[texture_command->stage];
+            if (slot != texture_command->token)
+            {
+                slot = texture_command->token;
+                plan_cache.reset();
+            }
+        }
+        else
+        {
+            const auto &c = std::get<CapturedPolygonDraw>(command);
+            validate_polygon_draw_header(c, target.logical_width, target.logical_height, target.retained_canvas);
+            if (!plan_cache)
+                plan_cache = plan_polygon_state(state, target.canvas_width, target.canvas_height, target.precise,
+                                                check_texture);
+            const auto &plan = *plan_cache;
+            PolygonPlannedDraw draw;
+            draw.source = &c;
+            draw.type = c.type;
+            draw.pipeline = plan.key;
+            draw.pipeline.topology = c.type == 2 ? 2u : 3u;
+            draw.constants = plan.constants;
+            draw.textures = plan.textures;
+            draw.samplers = plan.samplers;
+            draw.smooth_capable = plan.smooth_capable;
+            draw.coverage_capable = plan.coverage_capable;
+            const auto payload = check_polygon_draw_payload(c, draw.constants, command_index);
+            draw.drop_nonpositive_rhw = payload.drop_nonpositive_rhw;
+            draw.screen_flat = payload.screen_flat;
+            draw.index_count = payload.index_count;
+            draw.uses_indices = payload.uses_indices;
+            bytes += c.vertices.size() * 40;
+            bytes += (draw.index_count * 2 + 3) & ~std::size_t(3);
+            require(bytes <= 256 * 1024 * 1024, "polygon GPU frame upload exceeds host safety bound");
+            draw.first_vertex = result.vertices;
+            result.vertices += c.vertices.size();
+            if (draw.uses_indices)
+            {
+                draw.first_index = result.indices;
+                result.indices += draw.index_count;
+            }
+            result.draws.push_back(draw);
+        }
+    }
+    return result;
+}
 } // namespace sgn

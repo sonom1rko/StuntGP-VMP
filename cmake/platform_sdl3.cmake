@@ -123,11 +123,42 @@ if(NOT Vulkan_FOUND)
   message(FATAL_ERROR "Vulkan >= 1.3 non trovato. macOS: brew install molten-vk vulkan-loader vulkan-headers; "
                       "Linux: vedi tools/porting/linux-baseline.Dockerfile.")
 endif()
+# Fase 4.4: one shader source. The fixed-function HLSL text stays in polygon_d3d12.cpp (Windows
+# compiles it at run time); here it is extracted at configure time, its constant buffer becomes
+# Vulkan push constants (the only change), and glslang's HLSL front end compiles it to SPIR-V.
+find_program(SGN_GLSLANG NAMES glslangValidator glslang REQUIRED)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/polygon_d3d12.cpp)
+file(READ src/polygon_d3d12.cpp sgn_polygon_source)
+string(FIND "${sgn_polygon_source}" "constexpr char shader[] = R\"(" sgn_shader_begin)
+string(LENGTH "constexpr char shader[] = R\"(" sgn_shader_marker)
+math(EXPR sgn_shader_begin "${sgn_shader_begin} + ${sgn_shader_marker}")
+string(SUBSTRING "${sgn_polygon_source}" ${sgn_shader_begin} -1 sgn_shader_text)
+string(FIND "${sgn_shader_text}" ")\";" sgn_shader_end)
+string(SUBSTRING "${sgn_shader_text}" 0 ${sgn_shader_end} sgn_shader_text)
+string(FIND "${sgn_shader_text}" "cbuffer State:register(b0) {" sgn_shader_cbuffer)
+if(sgn_shader_cbuffer EQUAL -1)
+  message(FATAL_ERROR "polygon_d3d12.cpp: shader text not found or changed")
+endif()
+string(REPLACE "cbuffer State:register(b0) {" "[[vk::push_constant]] cbuffer State {" sgn_shader_text "${sgn_shader_text}")
+set(sgn_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+file(CONFIGURE OUTPUT ${sgn_shader_dir}/polygon.hlsl CONTENT "${sgn_shader_text}" @ONLY)
+set(sgn_glslang_flags -V -D --hlsl-iomap --auto-map-locations --hlsl-offsets)
+add_custom_command(OUTPUT ${sgn_shader_dir}/polygon_vs_spv.h
+  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} -e vs -S vert --vn sgn_polygon_vs ${sgn_shader_dir}/polygon.hlsl
+          -o ${sgn_shader_dir}/polygon_vs_spv.h
+  DEPENDS ${sgn_shader_dir}/polygon.hlsl VERBATIM)
+add_custom_command(OUTPUT ${sgn_shader_dir}/polygon_ps_spv.h
+  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} --shift-sampler-binding 2 -e ps -S frag --vn sgn_polygon_ps
+          ${sgn_shader_dir}/polygon.hlsl -o ${sgn_shader_dir}/polygon_ps_spv.h
+  DEPENDS ${sgn_shader_dir}/polygon.hlsl VERBATIM)
+add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_dir}/polygon_vs_spv.h ${sgn_shader_dir}/polygon_ps_spv.h)
 add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
 target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan
   host_texture_upscale)
 # Vendored Vulkan Memory Allocator 3.0.1 (MIT): third-party code, its warnings are not ours.
 target_include_directories(sgn_render_vulkan SYSTEM PRIVATE third_party/vma)
+target_include_directories(sgn_render_vulkan PRIVATE ${sgn_shader_dir})
+add_dependencies(sgn_render_vulkan sgn_polygon_shaders)
 set_source_files_properties(src/render/vma_implementation.cpp PROPERTIES COMPILE_OPTIONS "-w")
 if(BUILD_TESTING)
   add_executable(render_vulkan_offscreen_tests tests/render_vulkan_offscreen_tests.cpp)
@@ -136,6 +167,9 @@ if(BUILD_TESTING)
   add_executable(render_vulkan_texture_tests tests/render_vulkan_texture_tests.cpp)
   target_link_libraries(render_vulkan_texture_tests PRIVATE sgn_render_vulkan)
   add_test(NAME render_vulkan_texture_contracts COMMAND render_vulkan_texture_tests)
+  add_executable(render_vulkan_polygon_tests tests/render_vulkan_polygon_tests.cpp)
+  target_link_libraries(render_vulkan_polygon_tests PRIVATE sgn_render_vulkan)
+  add_test(NAME render_vulkan_polygon_contracts COMMAND render_vulkan_polygon_tests)
 endif()
 # Hands-on check of the window backend (swapchain): build/sgn_vulkan_demo.
 add_executable(sgn_vulkan_demo tools/porting/vulkan_demo.cpp)

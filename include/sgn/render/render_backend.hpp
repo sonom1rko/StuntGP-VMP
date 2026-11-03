@@ -2,6 +2,7 @@
 #include "sgn/polygon_plan.hpp"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -10,7 +11,7 @@
 // polygon plan (polygon_plan.hpp) on one graphics API; D3D12 (Windows), Vulkan (Linux, macOS via
 // MoltenVK), Metal (macOS, later). The interface grows with each step of docs/FASE4-PROPOSTA.md
 // instead of declaring functions that do nothing yet: 4.2 opens a device and clears a frame, 4.3
-// adds textures.
+// adds textures, 4.4 draws planned frames.
 namespace sgn::render
 {
 struct RenderExtent
@@ -54,6 +55,11 @@ class IRenderBackend
                                          std::span<const std::uint16_t> a1r5g5b5, const PolygonTextureProfile &) = 0;
     virtual RenderTextureFacts texture_facts(RenderTexture) const = 0;
     virtual void destroy_texture(RenderTexture) = 0;
+    // Draws a planned frame into the open frame, in plan order, with the fixed-function shader.
+    // texture(token) gives the backend texture of a plan's token; the quality settings shape the
+    // samplers (R23, R28). The frame is projected for the target's size.
+    virtual void draw(const PolygonFramePlan &, const std::function<RenderTexture(std::uint32_t token)> &texture,
+                      const PolygonRasterQuality &) = 0;
 };
 
 // An offscreen backend also returns its last completed frame, for tests: RGBA8, rows top to
