@@ -29,3 +29,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libvulkan-dev mesa-vulkan-drivers glslang-tools vulkan-tools spirv-cross \
       g++-mingw-w64-x86-64-posix mingw-w64-x86-64-dev \
  && rm -rf /var/lib/apt/lists/*
+# Fase 4 (approvato il 3 novembre 2026): il livello di validazione Khronos per i test del renderer.
+RUN apt-get update && apt-get install -y --no-install-recommends vulkan-validationlayers \
+ && rm -rf /var/lib/apt/lists/*

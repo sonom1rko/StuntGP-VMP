@@ -3,6 +3,7 @@
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -31,12 +32,17 @@ bool has_extension(const std::vector<VkExtensionProperties> &list, const char *n
 {
     return std::any_of(list.begin(), list.end(), [&](const auto &e) { return std::strcmp(e.extensionName, name) == 0; });
 }
+std::atomic<bool> validation_active{false};
+std::atomic<std::uint32_t> validation_count{0};
 VKAPI_ATTR VkBool32 VKAPI_CALL validation_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                                   VkDebugUtilsMessageTypeFlagsEXT,
                                                   const VkDebugUtilsMessengerCallbackDataEXT *data, void *)
 {
     if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+    {
+        ++validation_count;
         std::cerr << "[Vulkan validation] " << data->pMessage << '\n';
+    }
     return VK_FALSE;
 }
 
@@ -128,7 +134,10 @@ void create_instance(Context &c, VulkanOptions options, const std::vector<const 
         m.pfnUserCallback = validation_message;
         if (auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
                 vkGetInstanceProcAddr(c.instance, "vkCreateDebugUtilsMessengerEXT")))
+        {
             check(create(c.instance, &m, nullptr, &c.messenger), "vkCreateDebugUtilsMessengerEXT");
+            validation_active = true;
+        }
     }
 }
 
@@ -674,6 +683,14 @@ class WindowBackend final : public IRenderBackend
 };
 } // namespace
 
+bool vulkan_validation_active() noexcept
+{
+    return validation_active;
+}
+std::uint32_t vulkan_validation_messages() noexcept
+{
+    return validation_count;
+}
 std::unique_ptr<IRenderBackend> make_vulkan_window_backend(SDL_Window *window, VulkanOptions options)
 {
     return std::make_unique<WindowBackend>(window, options);

@@ -29,6 +29,11 @@ struct VulkanOptions
     bool validation = false;
 };
 
+// Validation, for tests: whether a backend of this process runs under the Khronos validation layer
+// and how many warnings and errors the layer has reported so far.
+bool vulkan_validation_active() noexcept;
+std::uint32_t vulkan_validation_messages() noexcept;
+
 // Renders into an SDL window created with SDL_WINDOW_VULKAN (SDL_INIT_VIDEO running).
 std::unique_ptr<IRenderBackend> make_vulkan_window_backend(SDL_Window *, VulkanOptions = {});
 // Renders into an image of its own and reads each frame back (no window, no surface).

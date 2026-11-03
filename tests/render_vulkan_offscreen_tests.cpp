@@ -5,7 +5,8 @@
 // NEW (porting macOS/Linux, Fase 4.2): the Vulkan 1.3 backend without a window. It opens a device
 // (MoltenVK on the Mac, lavapipe in the Linux images), clears frames and reads them back: the
 // UNORM clear colour in every pixel, a new size, a skipped empty frame, misuse rejected, and many
-// frames in a row (the per-frame fence).
+// frames in a row (the per-frame fence). Everything runs under the Khronos validation layer with
+// synchronization validation: a warning or error from the layer fails the test.
 namespace
 {
 using namespace sgn::render;
@@ -32,7 +33,11 @@ int main()
 {
     try
     {
-        auto backend = make_vulkan_offscreen_backend();
+        setenv("VK_LAYER_VALIDATE_SYNC", "1", 1);
+        VulkanOptions options;
+        options.validation = true;
+        auto backend = make_vulkan_offscreen_backend(options);
+        require(vulkan_validation_active(), "validation layer active (vulkan-validationlayers installed)");
         const auto info = backend->info();
         std::cout << "{\"api\":\"" << info.api << "\",\"device\":\"" << info.device << "\",\"driver\":\"" << info.driver
                   << "\"}\n";
@@ -66,6 +71,8 @@ int main()
             backend->end_frame();
         }
         require(uniform(backend->read_back(), {119, 136, 0, 255}), "the last of 120 frames");
+        backend.reset();
+        require(vulkan_validation_messages() == 0, "no validation warnings or errors");
     }
     catch (const std::exception &e)
     {
