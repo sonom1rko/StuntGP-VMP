@@ -1,6 +1,8 @@
 #pragma once
 #include "sgn/polygon_command_capture.hpp"
 #include "sgn/polygon_device_state.hpp"
+#include "sgn/host_wide_layout.hpp"
+#include "sgn/polygon_gpu_types.hpp"
 #include "sgn/polygon_texture_types.hpp"
 #include <bit>
 #include <cstddef>
@@ -141,6 +143,20 @@ struct PolygonFramePlan
     std::size_t vertices{}, indices{}; // totals of the recording's vertex and index regions
     PolygonDeviceState final_state;
 };
+// NEW, porting macOS/Linux (Fase 4.5): where a frame of `logical` extent lands in a target. A
+// retained canvas is fitted (centred, uniform scale); with a widescreen layout the 4:3 capture is
+// the centre of an extended canvas that fills the target (R20), and the recorder moves captured
+// X/Y by the offset. canvas_* are the size constants of the vertex shader; the viewport is in
+// target pixels. Without a retained canvas logical == target and the viewport is the whole target.
+struct PolygonCanvas
+{
+    bool wide{};
+    float canvas_width{}, canvas_height{}, offset_x{}, offset_y{};
+    float viewport_x{}, viewport_y{}, viewport_width{}, viewport_height{};
+};
+PolygonCanvas plan_polygon_canvas(std::uint32_t target_width, std::uint32_t target_height,
+                                  const PolygonLogicalRasterExtent &logical, bool retained_canvas,
+                                  const host_wide::Layout &);
 struct PolygonFrameTarget
 {
     std::uint32_t logical_width{}, logical_height{}; // the extent the frame was projected for

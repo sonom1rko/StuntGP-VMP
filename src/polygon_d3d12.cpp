@@ -794,26 +794,10 @@ struct FrameView
 FrameView frame_view(std::uint32_t width, std::uint32_t height, const PolygonLogicalRasterExtent &logical,
                      bool wide_canvas, const host_wide::Layout &wide_layout)
 {
-    // Keep the shader's existing +0.5 in logical coordinates exactly once.
-    // D3D12's physical viewport performs scaling; RHW/UV/depth are untouched.
-    const double scale = std::min(double(width) / logical.width, double(height) / logical.height);
-    const float fitted_width = static_cast<float>(logical.width * scale),
-                fitted_height = static_cast<float>(logical.height * scale);
-    const D3D12_VIEWPORT viewport =
-        wide_canvas ?
-                    // NEW HOST (R20): whole canvas -> whole target (origin 0 unless the canvas clamp left bars).
-            D3D12_VIEWPORT{wide_layout.output_origin_x,
-                           wide_layout.output_origin_y,
-                           static_cast<float>(double(wide_layout.canvas_width) * wide_layout.pixels_per_unit),
-                           static_cast<float>(double(wide_layout.canvas_height) * wide_layout.pixels_per_unit),
-                           0,
-                           1}
-                    : D3D12_VIEWPORT{(static_cast<float>(width) - fitted_width) * 0.5f,
-                                     (static_cast<float>(height) - fitted_height) * 0.5f,
-                                     fitted_width,
-                                     fitted_height,
-                                     0,
-                                     1};
+    // Fase 4.5: the arithmetic is polygon_plan.cpp's, shared with the other backends.
+    const auto canvas = plan_polygon_canvas(width, height, logical, wide_canvas, wide_layout);
+    const D3D12_VIEWPORT viewport{canvas.viewport_x,     canvas.viewport_y, canvas.viewport_width,
+                                  canvas.viewport_height, 0,                 1};
     return {viewport, D3D12_RECT{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)}};
 }
 // Vertex payload (with the R20 canvas offset) and absolute R32 indices of the planned draws.
@@ -1691,20 +1675,13 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
     // fills the whole target; host_wide_layout.hpp. Exact-target admission and
     // the original 4:3 presentation keep canvas==logical, offset 0 (identity).
     const auto wide_layout = host_wide::compute_layout(width, height, host_wide::original_4x3());
-    const bool wide_canvas = retained_canvas.has_value() && wide_layout.wide();
-    float canvas_width = static_cast<float>(logical.width), canvas_height = static_cast<float>(logical.height);
-    float canvas_offset_x = 0.0f, canvas_offset_y = 0.0f;
+    const auto planned_canvas = plan_polygon_canvas(width, height, logical, retained_canvas.has_value(), wide_layout);
+    const bool wide_canvas = planned_canvas.wide;
+    const float canvas_width = planned_canvas.canvas_width, canvas_height = planned_canvas.canvas_height;
+    const float canvas_offset_x = planned_canvas.offset_x, canvas_offset_y = planned_canvas.offset_y;
     if (wide_canvas)
-    {
-        const double units_x = double(logical.width) / host_wide::source_width,
-                     units_y = double(logical.height) / host_wide::source_height;
-        canvas_width = static_cast<float>(double(wide_layout.canvas_width) * units_x);
-        canvas_height = static_cast<float>(double(wide_layout.canvas_height) * units_y);
-        canvas_offset_x = static_cast<float>(double(wide_layout.extend_x) * units_x);
-        canvas_offset_y = static_cast<float>(double(wide_layout.extend_y) * units_y);
         require(canvas_width > 0.0f && canvas_height > 0.0f && canvas_width <= 16384.0f && canvas_height <= 16384.0f,
                 "polygon widescreen canvas outside D3D12 bound");
-    }
     {
         // NEW HOST (R19) insertions: ordered, in range, non-null (never source data).
         std::size_t previous = 0;

@@ -1,5 +1,6 @@
 #include "sgn/polygon_plan.hpp"
 #include "sgn/format_require.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 
@@ -264,6 +265,40 @@ PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &c, cons
     payload.index_count = c.type == 6 ? fan_count : c.indices.size();
     payload.uses_indices = c.indexed || c.type == 6;
     return payload;
+}
+
+PolygonCanvas plan_polygon_canvas(std::uint32_t width, std::uint32_t height, const PolygonLogicalRasterExtent &logical,
+                                  bool retained_canvas, const host_wide::Layout &wide_layout)
+{
+    PolygonCanvas canvas;
+    canvas.wide = retained_canvas && wide_layout.wide();
+    canvas.canvas_width = static_cast<float>(logical.width);
+    canvas.canvas_height = static_cast<float>(logical.height);
+    if (canvas.wide)
+    {
+        const double units_x = double(logical.width) / host_wide::source_width,
+                     units_y = double(logical.height) / host_wide::source_height;
+        canvas.canvas_width = static_cast<float>(double(wide_layout.canvas_width) * units_x);
+        canvas.canvas_height = static_cast<float>(double(wide_layout.canvas_height) * units_y);
+        canvas.offset_x = static_cast<float>(double(wide_layout.extend_x) * units_x);
+        canvas.offset_y = static_cast<float>(double(wide_layout.extend_y) * units_y);
+        // NEW HOST (R20): whole canvas -> whole target (origin 0 unless the canvas clamp left bars).
+        canvas.viewport_x = wide_layout.output_origin_x;
+        canvas.viewport_y = wide_layout.output_origin_y;
+        canvas.viewport_width = static_cast<float>(double(wide_layout.canvas_width) * wide_layout.pixels_per_unit);
+        canvas.viewport_height = static_cast<float>(double(wide_layout.canvas_height) * wide_layout.pixels_per_unit);
+        return canvas;
+    }
+    // Keep the shader's existing +0.5 in logical coordinates exactly once.
+    // The physical viewport performs scaling; RHW/UV/depth are untouched.
+    const double scale = std::min(double(width) / logical.width, double(height) / logical.height);
+    const float fitted_width = static_cast<float>(logical.width * scale),
+                fitted_height = static_cast<float>(logical.height * scale);
+    canvas.viewport_x = (static_cast<float>(width) - fitted_width) * 0.5f;
+    canvas.viewport_y = (static_cast<float>(height) - fitted_height) * 0.5f;
+    canvas.viewport_width = fitted_width;
+    canvas.viewport_height = fitted_height;
+    return canvas;
 }
 
 PolygonFramePlan plan_polygon_frame(const CapturedPolygonFrame &frame, const PolygonDeviceState &initial,

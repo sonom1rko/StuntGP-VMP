@@ -225,6 +225,40 @@ int main()
                 "GPU insertions refused");
     }
 
+    // NEW (Fase 4.5): the canvas of a frame in its target.
+    {
+        const host_wide::Layout plain;
+        auto c = plan_polygon_canvas(800, 600, {800, 600}, false, plain);
+        require(!c.wide && c.canvas_width == 800.0f && c.canvas_height == 600.0f && c.offset_x == 0.0f &&
+                    c.offset_y == 0.0f,
+                "exact target: canvas is the logical extent");
+        require(c.viewport_x == 0.0f && c.viewport_y == 0.0f && c.viewport_width == 800.0f && c.viewport_height == 600.0f,
+                "exact target: viewport is the whole target");
+        c = plan_polygon_canvas(1280, 720, {640, 480}, true, plain);
+        require(!c.wide && c.canvas_width == 640.0f && c.canvas_height == 480.0f, "fitted canvas keeps the logical size");
+        require(c.viewport_x == 160.0f && c.viewport_y == 0.0f && c.viewport_width == 960.0f && c.viewport_height == 720.0f,
+                "fitted canvas: centred bars left and right");
+        c = plan_polygon_canvas(640, 960, {640, 480}, true, plain);
+        require(c.viewport_x == 0.0f && c.viewport_y == 240.0f && c.viewport_width == 640.0f && c.viewport_height == 480.0f,
+                "fitted canvas: centred bars above and below");
+        host_wide::Layout wide;
+        wide.canvas_width = 1000.0f;
+        wide.canvas_height = 500.0f;
+        wide.extend_x = 180.0f;
+        wide.extend_y = 10.0f;
+        wide.pixels_per_unit = 1.5f;
+        wide.output_origin_x = 3.0f;
+        wide.output_origin_y = 4.0f;
+        c = plan_polygon_canvas(1500, 750, {1280, 960}, true, wide);
+        require(c.wide && c.canvas_width == 2000.0f && c.canvas_height == 1000.0f, "wide canvas in logical units");
+        require(c.offset_x == 360.0f && c.offset_y == 20.0f, "wide offset in logical units");
+        require(c.viewport_x == 3.0f && c.viewport_y == 4.0f && c.viewport_width == 1500.0f && c.viewport_height == 750.0f,
+                "wide viewport from the layout");
+        c = plan_polygon_canvas(1500, 750, {1500, 750}, false, wide);
+        require(!c.wide && c.canvas_width == 1500.0f && c.offset_x == 0.0f && c.viewport_x == 0.0f,
+                "a wide layout does not touch exact-target frames");
+    }
+
     std::cout << "{\"passed\":" << (failures == 0 ? "true" : "false") << "}\n";
     return failures == 0 ? 0 : 1;
 }
