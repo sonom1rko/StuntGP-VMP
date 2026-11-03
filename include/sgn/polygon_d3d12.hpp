@@ -1,5 +1,6 @@
 #pragma once
 #include "sgn/polygon_command_capture.hpp"
+#include "sgn/polygon_device_state.hpp" // PolygonDeviceState (Fase 4.1: API-neutral header)
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <optional>
@@ -11,14 +12,6 @@ namespace sgn
 // interned by their complete descriptor bits and share one shader-visible heap.
 inline constexpr std::size_t polygon_gpu_srv_draw_limit = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 / 2u;
 inline constexpr std::size_t polygon_gpu_sampler_pair_limit = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE / 2u;
-// New platform state. No implicit retail device defaults: initialization must
-// provide every state consumed by a draw, through the actual source API trace.
-struct PolygonDeviceState
-{
-    std::array<std::optional<std::uint32_t>, 256> render;
-    std::array<std::array<std::optional<std::uint32_t>, 32>, 2> stage;
-    std::array<std::optional<std::uint32_t>, 2> texture;
-};
 struct PolygonTextureCreationEvidence
 {
     std::uint32_t descriptor_flags{}, texture_stage{};

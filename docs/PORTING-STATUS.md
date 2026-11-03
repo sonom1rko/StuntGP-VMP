@@ -324,6 +324,16 @@ Nella finestra: scrivere qualcosa (riga `WM_CHAR`), premere e tenere tasti (riga
 
 La Fase 4 (renderer) richiede la tua conferma esplicita prima di iniziare.
 
+## Fase 4: renderer (approvata il 3 novembre 2026)
+
+Proposta, decisioni e passi: `docs/FASE4-PROPOSTA.md` (Vulkan 1.3; shader HLSL compilati in SPIR-V con glslang; piano dei draw estratto da `polygon_d3d12.cpp` e condiviso con Windows; MoltenVK sul Mac, lavapipe in Docker).
+
+**Controllo di sintassi Windows** (`tools/porting/windows_syntax.sh`, MinGW-w64 nell'immagine Docker): compila in sola sintassi un file Windows modificato e confronta i suoi errori con quelli della stessa compilazione su HEAD (header compresi, numeri di riga tolti). Gli header D3D12 di MinGW sono incompleti, quindi qualche errore c'è anche nel codice corretto: conta solo che la modifica non ne aggiunga. Non sostituisce la build MSVC né i test su Windows.
+
+| Passo | Commit | Contenuto | Verifica |
+|---|---|---|---|
+| 4.1a | (questo commit) | `PolygonPlan` dello stato: `plan_polygon_state` (`include/sgn/polygon_plan.hpp`, `src/polygon_plan.cpp`), cioè i corpi di `plan_state`, `validate_stage` e `sampler` di `polygon_d3d12.cpp` senza D3D12: stessi controlli nello stesso ordine e con gli stessi messaggi, stessa chiave della pipeline, stesse 24 costanti, texture attive come gettoni (la ricerca nel banco della texture resta del backend e avviene nello stesso punto, tramite un callback), richieste di campionatore al posto dei descrittori D3D12. `PolygonDeviceState` spostato senza modifiche in `polygon_device_state.hpp`. `polygon_d3d12.cpp` usa il piano condiviso e traduce le richieste in descrittori D3D12 come prima | `polygon_plan_contracts`: chiave, costanti, texture, campionatori, la regola dello stadio 1, le varianti R23/R28 e ogni messaggio d'errore nel suo ordine; 9 mutazioni su 9 rilevate. `windows_syntax.sh`: nessun errore nuovo in `polygon_d3d12.cpp` e nei file che includono `polygon_d3d12.hpp`. **Da verificare su Windows** (alla fine del 4.1): build MSVC e test del renderer. 397 artefatti su 399 sulle cinque configurazioni |
+
 ## Cause aperte
 
 ### D. `race_session` fuori da Windows (fatto in 1.7, collegato in 2.1)

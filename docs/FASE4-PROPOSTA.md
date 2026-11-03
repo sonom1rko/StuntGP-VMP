@@ -8,7 +8,7 @@ Il gioco originale usava Direct3D dell'epoca in modalità "immediata": cambia st
 
 | Livello | File | Righe | Dipende dall'API? |
 |---|---|---|---|
-| Cattura dei comandi: render state, texture, texture stage state, draw con vertici FVF 0x2C4 (posizione già proiettata XYZRHW, colore diffuso e speculare, due coppie UV) | `polygon_command_capture`, `polygon_submission`, `polygon_device_context` | ~600 | **no** (compilano già su Mac e Linux) |
+| Cattura dei comandi: render state, texture, texture stage state, draw con vertici FVF 0x2C4 (posizione già proiettata XYZRHW, colore diffuso e speculare, due coppie UV) | `polygon_command_capture`, `polygon_submission`, `polygon_device_context` | ~600 | solo in parte: `polygon_command_capture` compila già su Mac e Linux; `polygon_submission` e `polygon_device_context` includono `polygon_d3d12.hpp` (quindi `d3d12.h`) per `PolygonDeviceState` (corretto nel 4.1a: spostato in `polygon_device_state.hpp`) |
 | Pianificazione e registrazione: stati → pipeline, combinazione dei due stadi texture, alpha test, campionatori, raggruppamento dei draw, upload dei vertici | `polygon_d3d12.cpp` | ~2800 | **sì**, ma la parte di pianificazione è logica pura mescolata alle chiamate D3D12 |
 | Texture: parole A1R5G5B5 della texture originale, profilo di conversione (bordi, espansione a 8 bit, mip) | `polygon_d3d12`, `host_texture_upscale_d3d12`, `material_d3d12` | ~500 | in parte |
 | Presentazione: post-processing (bloom ecc.), ridimensionamento, widescreen, interpolazione dei fotogrammi, ri-proiezione | `renderer.cpp`, `host_presentation_presenter.cpp`, `host_post_process_d3d12.cpp`, `gpu_world_d3d12.cpp` | ~7600 | sì |

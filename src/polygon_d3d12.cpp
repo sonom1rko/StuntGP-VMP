@@ -1,4 +1,5 @@
 #include "sgn/polygon_d3d12.hpp"
+#include "sgn/polygon_plan.hpp"
 #include "sgn/host_shader_cache.hpp"
 #include "sgn/polygon_reprojection.hpp"
 #include "sgn/host_profiler.hpp"
@@ -37,44 +38,9 @@ void check(HRESULT value, const char *action)
     }
 }
 using sgn::format_check::require;
-std::uint32_t value(const std::optional<std::uint32_t> &v)
-{
-    require(v.has_value(), "polygon device state has no explicit initialization");
-    return *v;
-}
-std::uint32_t rs(const PolygonDeviceState &s, unsigned i)
-{
-    return value(s.render.at(i));
-}
-std::uint32_t ts(const PolygonDeviceState &s, unsigned stage, unsigned i)
-{
-    return value(s.stage.at(stage).at(i));
-}
-std::uint32_t boolean(std::uint32_t v)
-{
-    require(v <= 1, "polygon device Boolean state outside supported domain");
-    return v;
-}
-std::uint32_t comparison(std::uint32_t v)
-{
-    require(v >= 1 && v <= 8, "polygon device comparison state outside supported domain");
-    return v;
-}
-std::uint32_t blend(std::uint32_t v)
-{
-    require(v >= 1 && v <= 10, "polygon device blend state outside supported domain");
-    return v;
-}
-// D3D12 has the same first ten blend/comparison enum values as the legacy API.
-struct PipelineKey
-{
-    std::uint32_t z, zwrite, zfunc, blend_enabled, source, destination, cull, topology;
-    std::uint32_t precise_vs{};           // NEW HOST (R19) opt-in VS variant (gpu_world hybrid mode)
-    std::uint32_t alpha_to_coverage{};    // NEW HOST (R23): A2C PS variant + AlphaToCoverageEnable
-    std::uint32_t smooth_magnification{}; // NEW HOST (R28): Catmull-Rom magnification PS variant
-    std::uint32_t reproject{};            // NEW HOST (R33): GPU re-projection VS + slot stream (same PS/state)
-    auto operator<=>(const PipelineKey &) const = default;
-};
+// Fase 4.1: the fixed-function plan (state checks, pipeline key, constants, active textures,
+// sampler requests) is polygon_plan.cpp's, shared with the other backends.
+using PipelineKey = PolygonPipelineKey;
 // NEW HOST (R23): the sample count is part of the external key (bits 21..26)
 // because an insertion's cache outlives an MSAA change of the recorder.
 std::uint64_t pipeline_key64(const PipelineKey &k, std::uint32_t sample_count)
@@ -353,14 +319,11 @@ constexpr D3D12_INPUT_ELEMENT_DESC reprojection_input[]{
     {"COLOR", 1, DXGI_FORMAT_R32_UINT, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"BLENDINDICES", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
-D3D12_SAMPLER_DESC sampler(const PolygonDeviceState &state, unsigned stage, const PolygonRasterQuality &quality,
+// The D3D12 descriptor of a planned stage's sampler request (polygon_plan.cpp checked its domain).
+D3D12_SAMPLER_DESC sampler(const PolygonSamplerRequest &request, const PolygonRasterQuality &quality,
                            const PolygonGpuTexture &bound)
 {
-    const auto u = ts(state, stage, 13), v = ts(state, stage, 14), mag = ts(state, stage, 16),
-               min = ts(state, stage, 17), mip = ts(state, stage, 18);
-    require(u >= 1 && u <= 3 && v >= 1 && v <= 3, "polygon sampler address outside wrap/mirror/clamp domain");
-    require(mag >= 1 && mag <= 2 && min >= 1 && min <= 2 && mip <= 2,
-            "polygon sampler filter outside point/linear domain");
+    const auto u = request.address_u, v = request.address_v, mag = request.mag, min = request.min, mip = request.mip;
     D3D12_SAMPLER_DESC s{};
     s.Filter = static_cast<D3D12_FILTER>((min == 2 ? 0x10 : 0) | (mag == 2 ? 4 : 0) | (mip == 2 ? 1 : 0));
     s.AddressU = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(u);
@@ -389,42 +352,6 @@ D3D12_SAMPLER_DESC sampler(const PolygonDeviceState &state, unsigned stage, cons
     else if (mip == 1 && bound.resource->GetDesc().MipLevels > 1)
         s.MaxLOD = 0;
     return s;
-}
-// NEW HOST (R30 perf_renderer): the per-token texture() scan moved into record()
-// (cached_texture: one flat bank index, the same checks, order and messages).
-void validate_stage(std::array<std::uint32_t, 24> &constants, std::array<D3D12_SAMPLER_DESC, 2> &samplers,
-                    const PolygonDeviceState &state, unsigned stage, const PolygonRasterQuality &quality,
-                    const PolygonGpuTexture &bound)
-{
-    const auto start = 8 + stage * 8;
-    for (unsigned component = 0; component < 2; ++component)
-    {
-        const auto offset = start + component * 4;
-        const auto op = ts(state, stage, 1 + component * 3);
-        if (component == 1 && stage != 0 && op == 1)
-        {
-            // NEW HOST platform policy (not recovered behavior): source world
-            // multitexture (433F40 route) enables stage1 COLOROP=ADD but never
-            // writes stage1 ALPHAOP, which keeps the D3D7 default DISABLE. D3D7
-            // leaves that pair undefined; fixed-function hardware passes the
-            // previous stage alpha through. Encode exactly that: SELECTARG1(CURRENT).
-            constants[offset] = 2;
-            constants[offset + 1] = 1;
-            constants[offset + 2] = 1;
-            continue;
-        }
-        require(op >= 2 && op <= 7, "polygon texture operation outside qualified platform subset");
-        constants[offset] = op;
-        for (unsigned a = 1; a <= 2; ++a)
-        {
-            auto arg = ts(state, stage, 1 + component * 3 + a);
-            require(arg <= 2, "polygon texture argument outside diffuse/current/texture subset");
-            constants[offset + a] = arg;
-        }
-    }
-    constants[start + 3] = ts(state, stage, 11);
-    require(constants[start + 3] <= 1, "polygon texture coordinate index outside FVF2C4");
-    samplers[stage] = sampler(state, stage, quality, bound);
 }
 std::size_t align_up(std::size_t value, std::size_t alignment)
 {
@@ -1967,66 +1894,28 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
         if (plan_cache)
             return *plan_cache;
         StatePlan plan;
-        require(rs(state, 4) == 1 && rs(state, 8) == 3 && rs(state, 9) == 2,
-                "polygon GPU requires source perspective/solid/Gouraud state");
-        require(rs(state, 28) == 0, "polygon GPU fog-enabled path is not implemented");
-        require(rs(state, 41) == 0, "polygon GPU legacy color-key-enabled path is not qualified");
-        auto cull = rs(state, 22);
-        require(cull >= 1 && cull <= 3, "polygon cull state outside source domain");
-        plan.key = {boolean(rs(state, 7)),
-                    boolean(rs(state, 14)),
-                    comparison(rs(state, 23)),
-                    boolean(rs(state, 27)),
-                    blend(rs(state, 19)),
-                    blend(rs(state, 20)),
-                    cull,
-                    0u,
-                    p.precise ? 1u : 0u};
-        auto &k = plan.constants;
-        k[0] = std::bit_cast<std::uint32_t>(canvas_width);
-        k[1] = std::bit_cast<std::uint32_t>(canvas_height); // NEW HOST (R20): ==logical extent unless wide_canvas
-        k[2] = boolean(rs(state, 15));
-        k[3] = rs(state, 24);
-        require(k[3] <= 255, "polygon alpha reference outside byte domain");
-        k[4] = comparison(rs(state, 25));
-        k[5] = boolean(rs(state, 29));
-        bool enabled = true;
-        for (unsigned s = 0; s < 2; ++s)
-        {
-            if (!enabled)
-                break;
-            const auto op = ts(state, s, 1);
-            if (op == 1)
+        // Fase 4.1: the shared plan; cached_texture runs at the same point as before, with the
+        // same checks and messages, through the plan's texture callback.
+        const auto shared = plan_polygon_state(state, canvas_width, canvas_height, p.precise,
+                                               [&](std::uint32_t token) { (void)cached_texture(token); });
+        plan.key = shared.key;
+        plan.constants = shared.constants;
+        for (unsigned stage = 0; stage < 2; ++stage)
+            if (shared.textures[stage])
             {
-                enabled = false;
-                continue;
+                plan.textures[stage] = cached_texture(shared.textures[stage]); // verified above: no new check
+                plan.samplers[stage] = sampler(*shared.samplers[stage], p.quality, *plan.textures[stage]);
             }
-            plan.textures[s] = cached_texture(value(state.texture[s]));
-            if (!plan.textures[s])
-            {
-                enabled = false;
-                continue;
-            }
-            k[6 + s] = 1;
-            validate_stage(k, plan.samplers, state, s, p.quality, *plan.textures[s]);
-        }
         // NEW HOST (R23): alpha-tested opaque draws (ALPHATESTENABLE, blending off,
         // ordered comparison) take the alpha-to-coverage variant under MSAA.
         // Any other combination, 1 sample or the setting off: exact discard path.
-        plan.key.alpha_to_coverage = (p.quality.alpha_to_coverage && p.samples.Count > 1 && k[2] == 1 &&
-                                      plan.key.blend_enabled == 0 && (k[4] == 2 || k[4] == 4 || k[4] == 5 || k[4] == 7))
-                                         ? 1u
-                                         : 0u;
+        plan.key.alpha_to_coverage = polygon_alpha_to_coverage(shared, p.quality.alpha_to_coverage, p.samples.Count) ? 1u : 0u;
         // NEW HOST (R28): smooth magnification only for textured draws whose
         // enabled stages all request LINEAR min and mag (never point sampling).
-        plan.smooth_capable = plan.textures[0] != nullptr;
-        for (unsigned stage = 0; stage < 2 && plan.smooth_capable; ++stage)
-            if (plan.textures[stage])
-                plan.smooth_capable = ts(state, stage, 16) == 2 && ts(state, stage, 17) == 2;
-        plan.smooth_eligible = p.quality.smooth_magnification && plan.smooth_capable;
+        plan.smooth_capable = shared.smooth_capable;
+        plan.smooth_eligible = polygon_smooth_eligible(shared, p.quality.smooth_magnification);
         // NEW HOST (R28b): quality-independent A2C eligibility, remembered for prewarm.
-        plan.coverage_capable =
-            k[2] == 1 && plan.key.blend_enabled == 0 && (k[4] == 2 || k[4] == 4 || k[4] == 5 || k[4] == 7);
+        plan.coverage_capable = shared.coverage_capable;
         // Preserve the old inactive-stage descriptor exactly (interned later).
         for (unsigned stage = 0; stage < 2; ++stage)
             if (!plan.textures[stage])

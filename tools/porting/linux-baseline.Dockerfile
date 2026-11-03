@@ -21,3 +21,11 @@ RUN curl -fsSL -o /tmp/sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/do
  && cmake --install /tmp/sdl3-build \
  && ldconfig \
  && rm -rf /tmp/sdl3.tar.gz /tmp/SDL3-${SDL3_VERSION} /tmp/sdl3-build
+# Fase 4 (approvato il 3 novembre 2026): Vulkan 1.3 (loader e header), lavapipe (Vulkan software di
+# Mesa, per i test del renderer senza GPU), glslang (HLSL -> SPIR-V) e vulkan-tools (vulkaninfo).
+# MinGW-w64 solo per il controllo di sintassi dei file Windows modificati (tools/porting/windows_syntax.sh);
+# non entra nella build del progetto.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libvulkan-dev mesa-vulkan-drivers glslang-tools vulkan-tools spirv-cross \
+      g++-mingw-w64-x86-64-posix mingw-w64-x86-64-dev \
+ && rm -rf /var/lib/apt/lists/*
