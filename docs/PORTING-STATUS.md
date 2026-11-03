@@ -241,15 +241,39 @@ Decisioni:
 - **Libreria: SDL3** per finestra, tastiera, gamepad e joystick, uscita audio e input di testo. Sul Mac la versione di Homebrew (3.4.18); in Docker la stessa versione compilata dai sorgenti, con l'archivio verificato. SDL3 non è copiata nel repository.
 - **Windows non cambia.** Win32, XAudio2 e DirectInput restano. `cmake/platform_sdl3.cmake` è incluso solo fuori da Windows.
 - **Mixer audio nostro, in C++,** dietro le interfacce `retail::Audio*` che esistono già; SDL3 fa solo da uscita. Anche su Windows l'audio non è DirectSound bit per bit (X3DAudio più un'attenuazione scritta a mano), quindi l'obiettivo è lo stesso modello della versione Windows, con le differenze documentate.
+- **3.3: il mixer emula DirectSound** (approvato il 3 novembre 2026). Il percorso "source" di Windows (`src/platform_audio.cpp`, `src/source_music_buffer_directsound.cpp`) chiama DirectSound vero, non XAudio2. Il mixer portabile ha quindi le stesse interfacce DirectSound (nomi dei metodi, argomenti, codici `HRESULT`) e segue la documentazione Microsoft; EAX non è supportato, come su DirectSound software.
 - **Force feedback disattivato** su macOS e Linux, come un PC Windows senza dispositivi force feedback.
 
 | Passo | Commit | Contenuto | Verifica |
 |---|---|---|---|
 | 3.1 | `2e246a3` | Dipendenza SDL3: Homebrew sul Mac, sorgenti 3.4.18 nell'immagine Docker (dipendenze X11/Wayland/ALSA/PulseAudio), `cmake/platform_sdl3.cmake`, `sgn::platform::SdlRuntime` (sottosistemi SDL con RAII) | `platform_sdl3_contracts`: versione caricata ≥ quella degli header (3.4.18 ovunque), sottosistema eventi avviato e fermato senza display. 376 artefatti su 378 sulle cinque configurazioni |
+| 3.2 | `34fbb0c` | `sgn::platform` (`clock.hpp`, solo C++ standard): `monotonic_ns`, `sleep_until_ns` (dorme fino a circa 1 ms prima della scadenza, poi cede il processore), `PeriodicTimer` (l'equivalente di `timeSetEvent`, senza deriva: inizio + k·periodo; dopo `stop()` il callback non viene più chiamato), `rescale_floor`. `SourceHostRebasedCounter` (PORT-FIX P1) sull'orologio monotono, con la stessa aritmetica di Windows. **Non** fornisco un contatore grezzo al posto di `Win32SourceOuterCounter`: troncato a 32 bit, un contatore in nanosecondi si avvolgerebbe ogni 4,3 s, cioè proprio il difetto che P1 corregge. Il ritmo dei frame (`source_host_pacing_win32`) dipende dal ciclo dei messaggi e dal renderer: passa a 3.5 e alla Fase 4 | `platform_clock_contracts`: `rescale_floor` uguale al floor calcolato a 128 bit su 2·10⁶ casi; monotonia; nessun risveglio anticipato; 6000 Hz virtuali; nessun callback dopo `stop()`. Le soglie di tempo sono larghe perché le build x86-64 girano emulate. 378 artefatti su 380 sulle cinque configurazioni |
 
-| 3.2 | (questo commit) | `sgn::platform` (`clock.hpp`, solo C++ standard): `monotonic_ns`, `sleep_until_ns` (dorme fino a circa 1 ms prima della scadenza, poi cede il processore), `PeriodicTimer` (l'equivalente di `timeSetEvent`, senza deriva: inizio + k·periodo; dopo `stop()` il callback non viene più chiamato), `rescale_floor`. `SourceHostRebasedCounter` (PORT-FIX P1) sull'orologio monotono, con la stessa aritmetica di Windows. **Non** fornisco un contatore grezzo al posto di `Win32SourceOuterCounter`: troncato a 32 bit, un contatore in nanosecondi si avvolgerebbe ogni 4,3 s, cioè proprio il difetto che P1 corregge. Il ritmo dei frame (`source_host_pacing_win32`) dipende dal ciclo dei messaggi e dal renderer: passa a 3.5 e alla Fase 4 | `platform_clock_contracts`: `rescale_floor` uguale al floor calcolato a 128 bit su 2·10⁶ casi; monotonia; nessun risveglio anticipato; 6000 Hz virtuali; nessun callback dopo `stop()`. Le soglie di tempo sono larghe perché le build x86-64 girano emulate. 378 artefatti su 380 sulle cinque configurazioni |
+| 3.3a | (questo commit) | DirectSound software (`include/sgn/platform/soft_dsound.hpp`, `src/platform/soft_dsound.cpp`, solo C++ standard): `IDirectSound`, `IDirectSoundBuffer`, `IDirectSound3DBuffer`, `IDirectSound3DListener`, `IKsPropertySet` con le firme e i codici di `dsound.h`; buffer primario unico, buffer secondari, duplicati con memoria condivisa, `Lock`/`Unlock` con le due regioni, cursori di lettura e scrittura, volume, pan, frequenza, modello 3D, impostazioni differite. Uscita su SDL3 (`sgn::platform::SdlAudioOutput`: SDL chiede float stereo dal suo thread audio). `build/sgn_audio_demo`: prova d'ascolto | `platform_soft_dsound_contracts`: ogni regola contro la documentazione, rendering offline confrontato con le formule; 13 mutazioni delle formule e delle regole, tutte rilevate; pulito con ThreadSanitizer e AddressSanitizer/UBSan sul Mac. `platform_sdl3_audio_contracts`: con il driver "disk" di SDL il file d'uscita contiene esattamente i campioni del mixer. 383 artefatti su 385 sulle cinque configurazioni (gli stessi 2 oggetti e 3 test vecchi di F) |
 
-Passi successivi: 3.3 mixer audio; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
+**Modello audio di 3.3.** Cosa viene dalla documentazione DirectSound e cosa è una scelta mia (la documentazione non lo definisce):
+
+| Regola | Fonte |
+|---|---|
+| Volume e pan in centesimi di dB: guadagno 10^(v/2000); il pan attenua solo il canale opposto | documentazione |
+| Distanza: guadagno 1 entro la distanza minima, poi min/(min + rolloff·(d − min)); oltre la massima l'attenuazione smette di crescere, oppure silenzio con `DSBCAPS_MUTE3DATMAXDISTANCE` (il gioco lo chiede) | documentazione |
+| Coni: volume pieno entro l'angolo interno, volume esterno oltre l'angolo esterno | documentazione |
+| Tra i due angoli del cono: interpolazione lineare in centesimi di dB | scelta |
+| `DS3DMODE_HEADRELATIVE`: posizioni relative all'ascoltatore; `DS3DMODE_DISABLE`: buffer 2D con il suo pan | documentazione |
+| Doppler: f·(c + v_ascoltatore)/(c + v_sorgente) lungo l'asse ascoltatore→sorgente, velocità per il fattore di distanza (metri per unità) e per il fattore Doppler | formula classica; la documentazione definisce i fattori, non la formula |
+| Velocità del suono 343,5 m/s | scelta: la costante `X3DAUDIO_SPEED_OF_SOUND`, la stessa del percorso XAudio2 di Windows |
+| Velocità proiettate limitate a ±c/2 (rapporto tra 1/3 e 3) | scelta: oltre la velocità del suono la formula diverge |
+| Posizione stereo 3D: seno dell'azimut s, L = min(1, √2·cos t), R = min(1, √2·sin t), t = (s + 1)·π/4 | scelta: DirectSound non documenta il suo panning 3D; in stereo davanti e dietro non si distinguono |
+| Ricampionamento lineare, posizione a virgola fissa 32.32 | scelta |
+| Un buffer non in loop arrivato alla fine si ferma con il cursore a 0, così `Play` lo riparte dall'inizio | scelta: comportamento delle implementazioni conosciute, non scritto nella documentazione |
+| Cursore di scrittura = lettura + 480 frame d'uscita (10 ms a 48 kHz) convertiti alla frequenza del buffer; a buffer fermo coincide con quello di lettura | scelta: la documentazione dice solo che il cursore di scrittura è davanti a quello di lettura |
+| `DuplicateSoundBuffer`: memoria condivisa, stessi parametri, fermo all'inizio; prende i parametri 3D già applicati, non quelli differiti | documentazione; i parametri differiti sono una scelta |
+| Mix in float, saturato a ±1 | scelta |
+| Buffer nuovo pieno di silenzio (0x80 a 8 bit, 0 a 16 bit) | scelta |
+| `IKsPropertySet` presente, ogni proprietà `E_PROP_ID_UNSUPPORTED`: il gioco salta l'EAX (`src/audio_environment.cpp:105`) | come DirectSound software |
+| `DSBCAPS_LOCHARDWARE` accettato e trattato come software | scelta: su Windows senza buffer hardware la creazione dovrebbe fallire, ma il codice d'errore non è documentato e il gioco non lo chiede |
+
+Passi successivi: 3.3b il mixer dietro `WindowsAudioDevice` (al posto di `platform_audio_null.cpp`) e il buffer della musica; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
 
 ## Cause aperte
 
