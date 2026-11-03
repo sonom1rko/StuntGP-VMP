@@ -106,6 +106,16 @@ if(BUILD_TESTING)
   target_link_libraries(platform_sdl3_input_tests PRIVATE sgn_platform_sdl3_input)
   add_test(NAME platform_sdl3_input_contracts COMMAND platform_sdl3_input_tests)
 endif()
+# 3.5: the game window and its message loop: SDL events as the messages of the source window
+# procedure 44E6D0 (source_application_window_messages.cpp, portable as it is), and the owner
+# thread's posted work (OwnerQueue) run where Windows dispatches messages.
+add_library(sgn_platform_sdl3_window STATIC src/platform/sdl3_window.cpp src/source_application_window_messages.cpp)
+target_link_libraries(sgn_platform_sdl3_window PUBLIC sgn_platform_sdl3 sgn_platform_clock host_profiler)
+if(BUILD_TESTING)
+  add_executable(platform_sdl3_window_tests tests/platform_sdl3_window_tests.cpp)
+  target_link_libraries(platform_sdl3_window_tests PRIVATE sgn_platform_sdl3_window)
+  add_test(NAME platform_sdl3_window_contracts COMMAND platform_sdl3_window_tests)
+endif()
 # Listening check, not a test: build/sgn_audio_demo plays on the default output device.
 add_executable(sgn_audio_demo tools/porting/audio_demo.cpp)
 target_link_libraries(sgn_audio_demo PRIVATE sgn_platform_sdl3_audio)
