@@ -144,7 +144,7 @@ int main()
                     std::snprintf(hex, sizeof hex, "%02X ", vk);
                     down += hex;
                 }
-            std::string joystick = "nessun joystick";
+            std::string joystick = "nessun joystick", buttons;
             if (joysticks.registry().device_count)
             {
                 auto *pad = joysticks.registry().devices[0];
@@ -154,13 +154,19 @@ int main()
                     (void)pad->acquire_424564();
                 else
                 {
-                    std::int32_t x, y;
-                    std::memcpy(&x, state.data(), 4);
-                    std::memcpy(&y, state.data() + 4, 4);
-                    joystick = "joystick X " + std::to_string(x) + "  Y " + std::to_string(y) + "  bottoni ";
+                    // lX lY (-5000..5000), lZ lRx lRy lRz and the two sliders (0..65535): analog
+                    // triggers are axes, not buttons.
+                    static constexpr const char *names[8]{"X", "Y", "Z", "Rx", "Ry", "Rz", "S0", "S1"};
+                    joystick.clear();
+                    for (std::size_t axis = 0; axis < 8; ++axis)
+                    {
+                        std::int32_t value;
+                        std::memcpy(&value, state.data() + 4 * axis, 4);
+                        joystick += std::string(names[axis]) + " " + std::to_string(value) + "  ";
+                    }
                     for (int b = 0; b < 32; ++b)
                         if (state[48 + std::size_t(b)] == std::byte{0x80})
-                            joystick += std::to_string(b) + " ";
+                            buttons += std::to_string(b) + " ";
                 }
             }
             SDL_SetRenderDrawColor(renderer, active ? 20 : 60, 30, active ? 60 : 20, 255);
@@ -170,8 +176,9 @@ int main()
             SDL_RenderDebugText(renderer, 16, 40, ("WM_ACTIVATEAPP: attiva = " + std::to_string(active)).c_str());
             SDL_RenderDebugText(renderer, 16, 56, ("WM_CHAR digitati: " + typed).c_str());
             SDL_RenderDebugText(renderer, 16, 72, ("GetKeyboardState, VK premuti: " + down).c_str());
-            SDL_RenderDebugText(renderer, 16, 88, ("DIJOYSTATE: " + joystick).c_str());
-            SDL_RenderDebugText(renderer, 16, 120, "Spazio: suono 3D   Sinistra/Destra: gira il suono   Esc: esci");
+            SDL_RenderDebugText(renderer, 16, 88, ("DIJOYSTATE assi: " + joystick).c_str());
+            SDL_RenderDebugText(renderer, 16, 104, ("DIJOYSTATE bottoni: " + buttons).c_str());
+            SDL_RenderDebugText(renderer, 16, 136, "Spazio: suono 3D   Sinistra/Destra: gira il suono   Esc: esci");
             SDL_RenderPresent(renderer);
             sleep_until_ns(monotonic_ns() + 16'000'000u);
         }
