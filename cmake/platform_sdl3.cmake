@@ -96,6 +96,16 @@ if(BUILD_TESTING)
   target_link_libraries(source_music_portable_tests PRIVATE source_music_portable source_application_literals)
   add_test(NAME source_music_portable_contracts COMMAND source_music_portable_tests)
 endif()
+# 3.4: keyboard (GetKeyboardState) and joystick (DirectInput DIJOYSTATE) on SDL3, with the
+# source's portable acquisition routines (their Windows libraries are in source_input.cmake).
+add_library(sgn_platform_sdl3_input STATIC src/platform/sdl3_input.cpp src/menu_keyboard_acquisition.cpp
+  src/menu_directinput_acquisition.cpp src/menu_input_producer.cpp)
+target_link_libraries(sgn_platform_sdl3_input PUBLIC sgn_platform_sdl3)
+if(BUILD_TESTING)
+  add_executable(platform_sdl3_input_tests tests/platform_sdl3_input_tests.cpp)
+  target_link_libraries(platform_sdl3_input_tests PRIVATE sgn_platform_sdl3_input)
+  add_test(NAME platform_sdl3_input_contracts COMMAND platform_sdl3_input_tests)
+endif()
 # Listening check, not a test: build/sgn_audio_demo plays on the default output device.
 add_executable(sgn_audio_demo tools/porting/audio_demo.cpp)
 target_link_libraries(sgn_audio_demo PRIVATE sgn_platform_sdl3_audio)
