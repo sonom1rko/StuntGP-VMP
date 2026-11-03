@@ -116,6 +116,16 @@ if(BUILD_TESTING)
   target_link_libraries(platform_sdl3_window_tests PRIVATE sgn_platform_sdl3_window)
   add_test(NAME platform_sdl3_window_contracts COMMAND platform_sdl3_window_tests)
 endif()
+# 3.6: hands-on check of the whole platform layer (window, 44E6D0 messages, keyboard, joystick,
+# software DirectSound): build/sgn_platform_demo.
+add_executable(sgn_platform_demo tools/porting/platform_demo.cpp)
+target_link_libraries(sgn_platform_demo PRIVATE sgn_platform_sdl3_window sgn_platform_sdl3_input sgn_platform_sdl3_audio)
+if(BUILD_TESTING)
+  # Starts and closes itself without a display (60 frames, SDL dummy video and audio).
+  add_test(NAME platform_demo_smoke COMMAND sgn_platform_demo)
+  set_tests_properties(platform_demo_smoke PROPERTIES
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SGN_DEMO_FRAMES=60" PASS_REGULAR_EXPRESSION "WM_QUIT: fine")
+endif()
 # Listening check, not a test: build/sgn_audio_demo plays on the default output device.
 add_executable(sgn_audio_demo tools/porting/audio_demo.cpp)
 target_link_libraries(sgn_audio_demo PRIVATE sgn_platform_sdl3_audio)
