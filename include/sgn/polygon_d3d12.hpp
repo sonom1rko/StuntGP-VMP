@@ -1,7 +1,9 @@
 #pragma once
 #include "sgn/polygon_command_capture.hpp"
 #include "sgn/polygon_device_state.hpp" // PolygonDeviceState (Fase 4.1: API-neutral header)
+#include "sgn/polygon_gpu_types.hpp" // textures and insertions shared by every renderer (Fase 4.5)
 #include "sgn/polygon_texture_types.hpp" // PolygonTextureProfile, PolygonRasterQuality (Fase 4.3)
+#if defined(_WIN32)
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <optional>
@@ -9,62 +11,13 @@
 
 namespace sgn
 {
-// NEW HOST descriptor budgets. Each draw binds two SRVs; sampler pairs are
-// interned by their complete descriptor bits and share one shader-visible heap.
-inline constexpr std::size_t polygon_gpu_srv_draw_limit = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 / 2u;
-inline constexpr std::size_t polygon_gpu_sampler_pair_limit = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE / 2u;
-struct PolygonTextureCreationEvidence
-{
-    std::uint32_t descriptor_flags{}, texture_stage{};
-    std::uint8_t transparency_byte{};
-};
-// New immutable CPU recovery payload, shared by the existing GPU version and
-// its captured banks. This is not a second source material/image registry.
-struct PolygonTexturePixels
-{
-    std::uint32_t width{}, height{};
-    std::vector<std::uint16_t> words;
-};
-// The GPU resource format a profile produces from A1R5G5B5 words.
-constexpr DXGI_FORMAT polygon_profile_format(const PolygonTextureProfile &profile) noexcept
-{
-    return profile.high_precision ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B5G5R5A1_UNORM;
-}
-struct PolygonGpuTexture
-{
-    std::uint32_t token;
-    Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-    DXGI_FORMAT format;
-    // Optional retained source creation metadata. Its presence does not imply
-    // complete legacy-driver color-key semantics in the modern rasterizer.
-    std::optional<PolygonTextureCreationEvidence> source_creation;
-    std::shared_ptr<const PolygonTexturePixels> recovery;
-    // NEW HOST (R28b): conversion profile of this identity; `format` is the
-    // actual GPU resource format, always polygon_profile_format(profile).
-    PolygonTextureProfile profile{};
-    // NEW HOST (R28b): the 2D upscale applied to THIS version (1 = literal;
-    // otherwise 2 or 4, never above profile.upscale). `recovery` always keeps the
-    // source words and extent; the resource is `scale` times that extent.
-    std::uint8_t scale{1};
-};
-// NEW HOST (R28b): a texture whose recorded format, profile, scale and resource
-// agree: the resource has polygon_profile_format(profile) and is exactly `scale`
-// times the retained source extent (recovery). Replaces direct GPU-extent ==
-// source-extent comparisons in the material, font, replacement and rebind checks.
-bool polygon_texture_consistent(const PolygonGpuTexture &) noexcept;
-// Resources must already be in PIXEL_SHADER_RESOURCE state. These are actual
-// GPU objects, not borrowed source material records or inspection mesh slots.
-struct PolygonGpuTextures
-{
-    std::uint64_t epoch;
-    std::vector<PolygonGpuTexture> entries;
-};
+static_assert(polygon_gpu_srv_draw_limit == D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 / 2u);
+static_assert(polygon_gpu_sampler_pair_limit == D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE / 2u);
 struct PolygonTextureUpload
 {
     PolygonGpuTexture texture;
     Microsoft::WRL::ComPtr<ID3D12Resource> staging;
 };
-class PolygonGpuCommand;
 class PolygonTransientArena;
 struct PolygonReprojection; // NEW HOST (R33), polygon_reprojection.hpp
 struct PolygonGpuRecording
@@ -88,13 +41,6 @@ struct PolygonGpuRecording
     std::vector<std::shared_ptr<const PolygonGpuCommand>> retained_commands;
     std::shared_ptr<PolygonTransientArena> retained_arena; // standalone record() only
     std::size_t gpu_draw_calls{};
-};
-// NEW HOST canvas for explicit retained-image restoration only. Values are
-// captured projection dimensions, never a replacement source viewport/state.
-struct PolygonLogicalRasterExtent
-{
-    std::uint32_t width{}, height{};
-    bool operator==(const PolygonLogicalRasterExtent &) const = default;
 };
 // NEW HOST (R19) storage (perf_gpu), not recovered behaviour. One arena per caller
 // command context: a persistently mapped upload ring plus shader-visible
@@ -176,12 +122,6 @@ struct PolygonGpuRecordContext
     // constants (b0 words 0/1) are then the canvas extent. An insertion that
     // produces its own screen XY must add the same offset. 0 in 4:3 mode.
     float canvas_offset_x{}, canvas_offset_y{};
-};
-class PolygonGpuCommand
-{
-  public:
-    virtual ~PolygonGpuCommand() = default;
-    virtual void record(const PolygonGpuRecordContext &) const = 0;
 };
 // Records pretransformed FVF2C4 geometry without invoking game code. The caller
 // owns render targets, viewport dimensions, barriers, submission and fencing.
@@ -314,3 +254,4 @@ class PolygonD3D12
                                                         std::uint32_t alternate_token, std::uint32_t dimension);
 };
 } // namespace sgn
+#endif // _WIN32

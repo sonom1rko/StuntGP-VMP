@@ -12,7 +12,7 @@ struct MaterialDeviceRecovery
     struct Texture
     {
         std::uint32_t token;
-        DXGI_FORMAT format;
+        PolygonGpuFormat format;
         std::optional<PolygonTextureCreationEvidence> creation;
         std::shared_ptr<const PolygonTexturePixels> pixels;
         PolygonTextureProfile profile; // NEW HOST (R28b): the recorded conversion chain, reused on rebind
@@ -98,7 +98,7 @@ void MaterialD3D12::suspend_renderer_impl(std::span<ImmutablePolygonSubmission> 
     validate_polygon_bank(*live_);
     auto next = std::make_shared<MaterialDeviceRecovery>();
     next->frames.resize(retained.size());
-    std::unordered_map<ID3D12Resource *, std::size_t> resources; // Temporary nonowning keys.
+    std::unordered_map<PolygonGpuResourceObject *, std::size_t> resources; // Temporary nonowning keys.
     std::unordered_map<const PolygonGpuTextures *, std::size_t> banks;
     const auto stage = [&](const std::shared_ptr<const PolygonGpuTextures> &old) {
         require(bool(old), "missing retained material bank");

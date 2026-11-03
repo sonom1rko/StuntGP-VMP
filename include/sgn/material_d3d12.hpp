@@ -42,7 +42,7 @@ class MaterialD3D12 final : public retail::MaterialTextureBackend
     std::vector<PolygonGpuTexture> resident_;
     std::size_t resident_bytes_{};
     const PolygonGpuTexture *find_resident(const PolygonTextureProfile &, const retail::PreparedMaterialPixels &,
-                                           const ID3D12Resource *current) const;
+                                           const PolygonGpuResourceObject *current) const;
     void keep_resident(const PolygonGpuTexture &);
     void check_thread() const;
     void suspend_renderer_impl(std::span<ImmutablePolygonSubmission>, bool source_menu_history);
