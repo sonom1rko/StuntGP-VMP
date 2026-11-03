@@ -258,6 +258,9 @@ struct SoftDirectSoundConfig
     // The write cursor leads the play cursor by this many output frames (converted to the
     // buffer's rate): the part of the buffer the next mixing period may already read.
     DWORD write_lead_frames = 480;
+    // A change of volume, pan or 3D gains is ramped linearly over this many output frames
+    // (5 ms at 48 kHz) so that it does not click; 0 applies it at once.
+    DWORD gain_ramp_frames = 240;
 };
 // The audio-thread side of one device: interleaved stereo float at output_rate. Stays valid
 // after the last IDirectSound reference is released (it then renders silence).

@@ -39,9 +39,10 @@ struct Fixture
     std::shared_ptr<SoftMixer> mixer;
     IDirectSoundBuffer *primary{};
     IDirectSound3DListener *listener{};
-    explicit Fixture(DWORD lead = 480)
+    // Gain ramp 0 by default: the formula checks see a parameter change at once.
+    explicit Fixture(DWORD lead = 480, DWORD ramp = 0)
     {
-        require(soft_direct_sound_create({rate, lead}, &device, &mixer) == DS_OK && device && mixer, "create device");
+        require(soft_direct_sound_create({rate, lead, ramp}, &device, &mixer) == DS_OK && device && mixer, "create device");
         require(device->SetCooperativeLevel(1, DSSCL_EXCLUSIVE) == DS_OK, "cooperative level");
         DSBUFFERDESC desc{DSBUFFERDESC1_SIZE, DSBCAPS_PRIMARYBUFFER | DSBCAPS_CTRL3D, 0, 0, nullptr, {}};
         require(device->CreateSoundBuffer(&desc, &primary, nullptr) == DS_OK, "create primary");
@@ -573,6 +574,37 @@ void duplicates_and_lifetime()
     require(dup->Release() == 0, "a buffer outliving its device can still be released");
 }
 
+void gain_ramp()
+{
+    // A gain change moves linearly over the ramp instead of jumping (no click); a buffer that
+    // starts playing starts at its gains.
+    Fixture f(480, 240);
+    auto *b = f.buffer(ctrl, pcm(rate, 1, 16), 2 * 1000);
+    fill(b, constant16(1000, 16384));
+    require(b->Play(0, 0, DSBPLAY_LOOPING) == DS_OK, "play");
+    auto out = f.render(1);
+    require(out[0] == 0.5f && out[1] == 0.5f, "no fade-in at Play");
+    require(b->SetVolume(-2000) == DS_OK, "volume -20 dB");
+    out = f.render(240);
+    const double start = 0.5, target = 0.05, step = (target - start) / 240;
+    bool linear = true;
+    for (int k = 0; k < 240; ++k)
+        linear = linear && near(out[2 * k], start + step * k, 1e-6) && out[2 * k + 1] == out[2 * k];
+    require(linear, "linear ramp over 240 frames");
+    out = f.render(2);
+    require(near(out[0], target) && near(out[2], target), "ramp ends on the target");
+    require(b->SetPan(10000) == DS_OK, "hard right");
+    out = f.render(480);
+    require(near(out[2 * 120], target * (1 - 0.5 * (1 - 1e-5)), 1e-5) && near(out[2 * 479], target * 1e-5, 1e-3) &&
+                near(out[2 * 479 + 1], target),
+            "pan ramps only the attenuated channel");
+    require(b->Stop() == DS_OK && b->SetVolume(0) == DS_OK && b->SetPan(0) == DS_OK && b->Play(0, 0, 0) == DS_OK,
+            "restart at new gains");
+    out = f.render(1);
+    require(out[0] == 0.5f && out[1] == 0.5f, "a restarted buffer starts at its new gains");
+    b->Release();
+}
+
 void concurrent_render()
 {
     // Owner-thread calls while the audio thread renders (run under -fsanitize=thread to check).
@@ -618,6 +650,7 @@ int main()
     spatial_model();
     doppler();
     duplicates_and_lifetime();
+    gain_ramp();
     concurrent_render();
     std::cout << "{\"passed\":" << (failures == 0 ? "true" : "false") << ",\"failures\":" << failures << "}\n";
     return failures == 0 ? 0 : 1;

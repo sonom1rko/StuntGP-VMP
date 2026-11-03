@@ -67,6 +67,9 @@ struct Voice
     bool playing{}, looping{};
     std::uint64_t position{}; // frames, 32.32 fixed point
     Deferrable<Spatial> spatial;
+    // Channel gains actually applied, moving toward the target set by volume, pan and 3D.
+    bool ramp_started{};
+    double left{}, right{}, target_left{}, target_right{}, step_left{}, step_right{};
 };
 
 double gain(LONG hundredths_db) noexcept
@@ -272,6 +275,31 @@ void Core::mix(Voice &v, std::span<float> out) noexcept
 {
     double left, right;
     gains(v, left, right);
+    // choice: a change of the channel gains reaches its new value linearly in
+    // config.gain_ramp_frames output frames instead of jumping at a mixing-period boundary,
+    // which would click; a buffer that starts playing starts directly at its gains.
+    const DWORD ramp = config.gain_ramp_frames;
+    if (!v.ramp_started || ramp == 0)
+    {
+        v.left = v.target_left = left;
+        v.right = v.target_right = right;
+        v.step_left = v.step_right = 0;
+        v.ramp_started = true;
+    }
+    else if (left != v.target_left || right != v.target_right)
+    {
+        v.target_left = left;
+        v.target_right = right;
+        v.step_left = (left - v.left) / ramp;
+        v.step_right = (right - v.right) / ramp;
+    }
+    const auto approach = [](double &current, double target, double step) {
+        if (step == 0)
+            return;
+        current += step;
+        if ((step > 0 && current >= target) || (step < 0 && current <= target))
+            current = target;
+    };
     // choice: linear interpolation between neighbouring frames, 32.32 fixed-point position.
     const double ratio = double(v.frequency) * doppler(v) / double(config.output_rate);
     const auto step = std::uint64_t(std::llround(ratio * 4294967296.0));
@@ -287,8 +315,12 @@ void Core::mix(Voice &v, std::span<float> out) noexcept
         const auto *a = bytes + std::size_t(index) * align, *b = bytes + std::size_t(next) * align;
         const float a0 = sample(a, 0, bits), b0 = sample(b, 0, bits);
         const float a1 = stereo ? sample(a, 1, bits) : a0, b1 = stereo ? sample(b, 1, bits) : b0;
-        out[i] += float((a0 + (b0 - a0) * fraction) * left);
-        out[i + 1] += float((a1 + (b1 - a1) * fraction) * right);
+        out[i] += float((a0 + (b0 - a0) * fraction) * v.left);
+        out[i + 1] += float((a1 + (b1 - a1) * fraction) * v.right);
+        approach(v.left, v.target_left, v.step_left);
+        approach(v.right, v.target_right, v.step_right);
+        if (v.left == v.target_left && v.right == v.target_right)
+            v.step_left = v.step_right = 0;
         v.position += step;
         if (v.position >= end)
         {
@@ -837,6 +869,8 @@ class Buffer final : public IDirectSoundBuffer
             voice.looping = true;
             return DS_OK;
         }
+        if (!voice.playing)
+            voice.ramp_started = false; // starts at its gains, no fade-in
         voice.playing = true; // doc: a playing buffer only takes the new looping flag
         voice.looping = (flags & DSBPLAY_LOOPING) != 0;
         return DS_OK;
@@ -1053,6 +1087,7 @@ class Device final : public IDirectSound
         }
         v.playing = v.looping = false;
         v.position = 0;
+        v.ramp_started = false;
         v.spatial.pending = v.spatial.committed;
         v.spatial.dirty = false;
         auto *buffer = new (std::nothrow) Buffer(core, std::move(v), false);
