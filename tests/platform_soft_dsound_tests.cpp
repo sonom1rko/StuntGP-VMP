@@ -108,8 +108,13 @@ void creation_rules()
     auto format = pcm(22050, 1, 16);
     DSBUFFERDESC desc{DSBUFFERDESC1_SIZE, 0xe2, 4096, 0, &format, {}};
     require(f.device->CreateSoundBuffer(nullptr, &b, nullptr) == DSERR_INVALIDPARAM, "null description");
-    desc.dwSize = 24;
-    require(f.device->CreateSoundBuffer(&desc, &b, nullptr) == DSERR_INVALIDPARAM && !b, "dwSize 20 or 36 only");
+    desc.dwSize = 28;
+    require(f.device->CreateSoundBuffer(&desc, &b, nullptr) == DSERR_INVALIDPARAM && !b,
+            "dwSize: sizeof(DSBUFFERDESC1) or sizeof(DSBUFFERDESC) only");
+    desc.dwSize = sizeof(DSBUFFERDESC);
+    require(f.device->CreateSoundBuffer(&desc, &b, nullptr) == DS_OK && b && b->Release() == 0,
+            "full DSBUFFERDESC size accepted");
+    b = nullptr;
     desc.dwSize = DSBUFFERDESC1_SIZE;
     require(f.device->CreateSoundBuffer(&desc, &b, reinterpret_cast<IUnknown *>(&desc)) == DSERR_NOAGGREGATION,
             "no aggregation");

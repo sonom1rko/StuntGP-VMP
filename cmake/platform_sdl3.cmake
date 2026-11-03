@@ -28,8 +28,14 @@ endif()
 add_library(source_music_portable STATIC src/source_music_timer_dispatch_portable.cpp src/source_music_periodic.cpp
   src/source_music_initialization.cpp src/source_music_timer_entry_prefix.cpp src/source_music_wave_open.cpp
   src/source_music_levels.cpp src/source_music_open.cpp src/source_music_request.cpp src/source_music_calls.cpp
-  src/source_music_buffer_size.cpp)
-target_link_libraries(source_music_portable PUBLIC race_session sgn_platform_clock source_music_buffer_size_portable)
+  src/source_music_buffer_size.cpp
+  # 3.3c-3: the Windows-bound music files, NEW PORT forms (WAV reader on the portable MMIO, host
+  # answers, runtime paths and clock) and the DirectSound music buffer on the software DirectSound.
+  src/source_music_wave_portable.cpp src/source_music_host_portable.cpp src/source_music_runtime_portable.cpp
+  src/source_music_buffer_directsound.cpp
+  src/retail_pause_music.cpp) # set_music_words_45f8e0 (retail_pause_components.cmake is Windows-only)
+target_link_libraries(source_music_portable PUBLIC race_session sgn_platform_clock source_music_buffer_size_portable
+  sgn_platform_mmio sgn_platform_soft_dsound source_boot_config_native)
 if(BUILD_TESTING)
   add_executable(source_music_timer_dispatch_portable_tests tests/source_music_timer_dispatch_portable_tests.cpp)
   target_link_libraries(source_music_timer_dispatch_portable_tests PRIVATE source_music_portable)
@@ -83,6 +89,12 @@ if(BUILD_TESTING)
   add_executable(platform_audio_portable_tests tests/platform_audio_portable_tests.cpp)
   target_link_libraries(platform_audio_portable_tests PRIVATE source_audio_default_device_session)
   add_test(NAME platform_audio_portable_contracts COMMAND platform_audio_portable_tests)
+endif()
+if(BUILD_TESTING)
+  # 3.3c: the source music end to end on the software DirectSound and SDL's disk device.
+  add_executable(source_music_portable_tests tests/source_music_portable_tests.cpp)
+  target_link_libraries(source_music_portable_tests PRIVATE source_music_portable source_application_literals)
+  add_test(NAME source_music_portable_contracts COMMAND source_music_portable_tests)
 endif()
 # Listening check, not a test: build/sgn_audio_demo plays on the default output device.
 add_executable(sgn_audio_demo tools/porting/audio_demo.cpp)

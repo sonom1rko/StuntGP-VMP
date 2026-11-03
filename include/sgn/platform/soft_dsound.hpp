@@ -110,7 +110,10 @@ struct DSBUFFERDESC
     WAVEFORMATEX *lpwfxFormat;
     GUID guid3DAlgorithm; // read only when dwSize == sizeof(DSBUFFERDESC)
 };
-inline constexpr DWORD DSBUFFERDESC1_SIZE = 20; // DirectX 6 layout on 32-bit Windows, the source's dwSize
+// sizeof(DSBUFFERDESC1), the DirectX 6 layout without guid3DAlgorithm: 20 bytes on 32-bit
+// Windows (the source's dwSize), 24 on 64-bit. CreateSoundBuffer accepts it or
+// sizeof(DSBUFFERDESC) of the same build, as DirectSound does.
+inline constexpr DWORD DSBUFFERDESC1_SIZE = 16 + sizeof(void *);
 struct DSCAPS
 {
     DWORD dwSize, dwFlags, dwMinSecondarySampleRate, dwMaxSecondarySampleRate, dwPrimaryBuffers,

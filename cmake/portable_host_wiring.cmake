@@ -103,11 +103,12 @@ target_sources(source_boot_config PRIVATE src/source_archive_release.cpp)
 add_library(source_input_storage STATIC src/source_input_storage.cpp)
 target_link_libraries(source_input_storage PUBLIC project_options)
 target_link_libraries(race_session PUBLIC source_input_storage)
-# No Win32 window or WinMM timer periods on this host yet (Fase 3): both refuse explicitly.
+# No Win32 window on this host yet (Fase 3.5): it refuses explicitly. WinMM timer periods have a
+# portable answer (source_music_period_portable.cpp, Fase 3.3c).
 add_library(window_input_owner STATIC src/window_input_owner_unavailable.cpp)
 target_link_libraries(window_input_owner PUBLIC project_options)
 target_link_libraries(race_session PUBLIC window_input_owner)
-target_sources(race_session PRIVATE src/source_music_period_owner.cpp src/source_music_period_unavailable.cpp)
+target_sources(race_session PRIVATE src/source_music_period_owner.cpp src/source_music_period_portable.cpp)
 
 # native_tick_splines.cmake: spline resolution on the platform's live world, and
 # the decoded file form used by tests (same declarations as on Windows).

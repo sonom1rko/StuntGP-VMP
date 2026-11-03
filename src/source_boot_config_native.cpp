@@ -3,7 +3,12 @@
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
+#if defined(_WIN32)
 #include <share.h>
+#else
+#include "sgn/platform/host_path.hpp"
+#include <climits>
+#endif
 #include <string>
 #include <utility>
 
@@ -22,8 +27,13 @@ struct CloseFile
 using File = std::unique_ptr<std::FILE, CloseFile>;
 File open_binary(const std::filesystem::path &path)
 {
+#if defined(_WIN32)
     static_assert(_SH_DENYNO == 0x40); // 462AC3 pushes40 before462AA3
     return File(::_wfsopen(path.c_str(), L"rb", _SH_DENYNO));
+#else
+    // NEW PORT: POSIX files are opened without a share mode (as _SH_DENYNO).
+    return File(std::fopen(path.c_str(), "rb"));
+#endif
 }
 } // namespace
 NativeSourceBootFilePlatform::NativeSourceBootFilePlatform(std::filesystem::path working_directory)
@@ -72,17 +82,39 @@ std::filesystem::path NativeSourceBootFilePlatform::resolve(std::string_view spe
             throw SourceBootConfigError(0x462ac3u, "Source file spelling outside admitted ASCII path domain");
         wide.push_back(static_cast<wchar_t>(c));
     }
+#if defined(_WIN32)
     std::filesystem::path path(wide);
     return path.is_absolute() ? path : source_working_directory_ / path;
+#else
+    // NEW PORT: a Windows absolute spelling ("X:\..." or "\\...") names no file on this host and
+    // is kept as spelled (opening fails, as for a missing drive); a relative one is mapped
+    // onto the working directory with Windows separators and ASCII case rules.
+    (void)wide;
+    const bool windows_absolute = (spelling.size() >= 2 && spelling[1] == ':') ||
+                                  (!spelling.empty() && (spelling[0] == '\\' || spelling[0] == '/'));
+    if (windows_absolute)
+        return std::filesystem::path(std::string(spelling));
+    return platform::host_path(source_working_directory_, spelling);
+#endif
 }
 std::uint32_t NativeSourceBootFilePlatform::size_loose_44af60(std::string_view spelling)
 {
+#if defined(_WIN32)
     static_assert(sizeof(long) == 4, "Source fseek/ftell requires Windows32-bit long semantics");
+#endif
     auto file = open_binary(resolve(spelling));
     if (!file)
         return 0;
     (void)std::fseek(file.get(), 0, SEEK_END); // source ignores seek return
+#if defined(_WIN32)
     const auto size = std::ftell(file.get());
+#else
+    // NEW PORT: a 64-bit long ftell; a size that a 32-bit long cannot hold is the 32-bit ftell
+    // failure (-1), so the result equals the Windows one for every file size.
+    auto size = std::ftell(file.get());
+    if (size > 0x7fffffffL)
+        size = -1;
+#endif
     return static_cast<std::uint32_t>(size); // source ftell error(-1) remainsFFFFFFFF
 }
 std::uint32_t NativeSourceBootFilePlatform::read_loose_44afa0(std::string_view spelling, std::uint32_t requested,

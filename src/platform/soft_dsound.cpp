@@ -1006,7 +1006,7 @@ class Device final : public IDirectSound
         *out = nullptr;
         if (outer)
             return DSERR_NOAGGREGATION;
-        if (desc->dwSize != DSBUFFERDESC1_SIZE && desc->dwSize != 36)
+        if (desc->dwSize != DSBUFFERDESC1_SIZE && desc->dwSize != sizeof(DSBUFFERDESC))
             return DSERR_INVALIDPARAM;
         const DWORD flags = desc->dwFlags;
         if (flags & DSBCAPS_PRIMARYBUFFER)
