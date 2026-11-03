@@ -196,6 +196,18 @@ if(BUILD_TESTING)
   target_link_libraries(render_vulkan_surface_tests PRIVATE sgn_render_vulkan)
   add_test(NAME render_vulkan_surface_contracts COMMAND render_vulkan_surface_tests)
 endif()
+# Fase 4.5: the Renderer of the source menu and the race on the backend, with the capture-side
+# libraries it validates submissions with (on Windows they belong to the runtime block).
+include(cmake/host_graphics.cmake)
+add_library(sgn_renderer_portable STATIC src/renderer_portable.cpp src/polygon_submission.cpp
+  src/polygon_device_context.cpp src/host_texture_upscale_d3d12.cpp)
+target_link_libraries(sgn_renderer_portable PUBLIC sgn_render_vulkan polygon_command_capture retail_device_setup
+  host_graphics host_wide_layout host_texture_upscale)
+if(BUILD_TESTING)
+  add_executable(renderer_portable_tests tests/renderer_portable_tests.cpp)
+  target_link_libraries(renderer_portable_tests PRIVATE sgn_renderer_portable)
+  add_test(NAME renderer_portable_contracts COMMAND renderer_portable_tests)
+endif()
 # Hands-on check of the window backend (swapchain): build/sgn_vulkan_demo.
 add_executable(sgn_vulkan_demo tools/porting/vulkan_demo.cpp)
 target_link_libraries(sgn_vulkan_demo PRIVATE sgn_render_vulkan sgn_platform_sdl3_window)

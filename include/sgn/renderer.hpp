@@ -16,6 +16,12 @@
 
 namespace sgn
 {
+#if !defined(_WIN32)
+namespace render
+{
+class IRenderBackend;
+}
+#endif
 struct CapturedPolygonSubmission;
 struct PolygonReprojection; // NEW HOST (R33) polygon_reprojection.hpp
 struct LiveGeometry;
@@ -176,6 +182,11 @@ class Renderer
 #endif
     RendererDeviceInfo device_info() const; // read-only query of this actual device/targets
     Renderer(HWND window, RenderOptions options);
+#if !defined(_WIN32)
+    // NEW, porting macOS/Linux (Fase 4.5): on an existing backend (the tests' offscreen one). The
+    // form above opens the Vulkan backend on the SDL window whose token is `window`.
+    Renderer(std::unique_ptr<render::IRenderBackend>, HWND window, RenderOptions);
+#endif
     ~Renderer();
     // NEW read-only native identity for retained-host startup; no ownership transfer.
     HWND native_window() const noexcept;
