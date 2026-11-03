@@ -144,6 +144,39 @@ PolygonStatePlan plan_polygon_state(const PolygonDeviceState &state, float canva
     return plan;
 }
 
+PolygonSamplerDesc resolve_polygon_sampler(const PolygonSamplerRequest &request, const PolygonRasterQuality &quality,
+                                           std::uint32_t texture_mip_levels) noexcept
+{
+    const auto min = request.min, mag = request.mag, mip = request.mip;
+    PolygonSamplerDesc s;
+    s.min_linear = min == 2;
+    s.mag_linear = mag == 2;
+    s.mip_linear = mip == 2;
+    s.address_u = request.address_u;
+    s.address_v = request.address_v;
+    s.single_level = mip == 0;
+    // NEW HOST (R23). Only a stage whose game state asks for LINEAR min AND mag
+    // (D3DTFN_LINEAR/D3DTFG_LINEAR) is upgraded; its MIPFILTER (the game has no
+    // mips, so it requests D3DTFP_NONE) is overridden to use the whole chain.
+    // POINT requests and Filter::original keep the descriptor above, except
+    // that D3DTFP_NONE (1) on a texture that now HAS mips samples level 0 only,
+    // which is what NONE means (the pre-R23 mapping never met a mipped texture).
+    if (quality.filter != PolygonRasterQuality::Filter::original && min == 2 && mag == 2)
+    {
+        const bool anisotropic = quality.filter == PolygonRasterQuality::Filter::anisotropic;
+        s.mip_linear = true;
+        s.anisotropic = anisotropic;
+        s.max_anisotropy = anisotropic ? quality.anisotropy : 1u;
+        s.single_level = false;
+        // NEW HOST (R28): texture_sharpness, higher = sharper (upgraded stages only).
+        if (quality.texture_sharpness != 0)
+            s.mip_lod_bias = -0.25f * static_cast<float>(quality.texture_sharpness);
+    }
+    else if (mip == 1 && texture_mip_levels > 1)
+        s.single_level = true;
+    return s;
+}
+
 void validate_polygon_draw_header(const CapturedPolygonDraw &c, std::uint32_t logical_width,
                                   std::uint32_t logical_height, bool retained_canvas)
 {

@@ -1,13 +1,16 @@
 #pragma once
+#include "sgn/polygon_plan.hpp"
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
 // NEW, porting macOS/Linux (Fase 4): the API-neutral rendering backend. A backend executes the
 // polygon plan (polygon_plan.hpp) on one graphics API; D3D12 (Windows), Vulkan (Linux, macOS via
 // MoltenVK), Metal (macOS, later). The interface grows with each step of docs/FASE4-PROPOSTA.md
-// instead of declaring functions that do nothing yet: 4.2 opens a device and clears a frame.
+// instead of declaring functions that do nothing yet: 4.2 opens a device and clears a frame, 4.3
+// adds textures.
 namespace sgn::render
 {
 struct RenderExtent
@@ -25,6 +28,15 @@ struct RenderBackendInfo
 // Linear (UNORM) RGBA in 0..1, as the source's colours: no sRGB conversion anywhere.
 using RenderColor = std::array<float, 4>;
 
+// A texture of the backend; 0 is no texture.
+using RenderTexture = std::uint64_t;
+struct RenderTextureFacts
+{
+    std::uint32_t width{}, height{}, levels{};
+    bool wide{}; // B8G8R8A8 (high-precision profile), else 16-bit A1R5G5B5
+    bool operator==(const RenderTextureFacts &) const = default;
+};
+
 class IRenderBackend
 {
   public:
@@ -35,6 +47,13 @@ class IRenderBackend
     virtual bool begin_frame(RenderExtent target, RenderColor clear) = 0;
     // Finishes the frame: presents it (window) or completes it (offscreen).
     virtual void end_frame() = 0;
+    // A texture from source A1R5G5B5 words, through the host conversion chain of `profile` (R27
+    // edge fix, R28 8-bit expansion, R23 mips: host_texture_processing, as the D3D12 upload).
+    // Ready for sampling when this returns. Not between begin_frame and end_frame.
+    virtual RenderTexture upload_texture(std::uint32_t width, std::uint32_t height,
+                                         std::span<const std::uint16_t> a1r5g5b5, const PolygonTextureProfile &) = 0;
+    virtual RenderTextureFacts texture_facts(RenderTexture) const = 0;
+    virtual void destroy_texture(RenderTexture) = 0;
 };
 
 // An offscreen backend also returns its last completed frame, for tests: RGBA8, rows top to
@@ -44,5 +63,10 @@ class IOffscreenRenderBackend : public IRenderBackend
   public:
     virtual std::vector<std::uint8_t> read_back() const = 0;
     virtual RenderExtent read_back_extent() const = 0;
+    // The bytes of one level of a texture as the GPU holds them (rows packed): 2 bytes per texel
+    // for A1R5G5B5, 4 for B8G8R8A8.
+    virtual std::vector<std::uint8_t> read_texture(RenderTexture, std::uint32_t level) = 0;
+    // Creates (or finds) the sampler of a description; the number of distinct samplers so far.
+    virtual std::size_t prepare_sampler(const PolygonSamplerDesc &) = 0;
 };
 } // namespace sgn::render

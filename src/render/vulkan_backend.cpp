@@ -1,13 +1,18 @@
+#define VK_ENABLE_BETA_EXTENSIONS // VK_KHR_portability_subset's feature structure
 #include "sgn/render/vulkan_backend.hpp"
+#include "sgn/host_texture_processing.hpp"
+#include "sgn/render/vulkan_sampler.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
+#include <vk_mem_alloc.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 
 // NEW, porting macOS/Linux (Fase 4.2): see include/sgn/render/vulkan_backend.hpp.
@@ -57,6 +62,7 @@ struct Context
     VkDevice device{};
     std::uint32_t family{};
     VkQueue queue{};
+    bool sampler_anisotropy{}, sampler_lod_bias = true;
     Context() = default;
     Context(const Context &) = delete;
     Context &operator=(const Context &) = delete;
@@ -185,7 +191,8 @@ void create_device(Context &c, bool swapchain, const std::function<bool(VkPhysic
             enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         // The Vulkan specification requires enabling the portability subset when it is offered
         // (MoltenVK): the application acknowledges the features Metal cannot provide.
-        if (has_extension(extensions, "VK_KHR_portability_subset"))
+        const bool portability = has_extension(extensions, "VK_KHR_portability_subset");
+        if (portability)
             enabled.push_back("VK_KHR_portability_subset");
         const float priority = 1.0f;
         auto queue = vk<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
@@ -195,7 +202,21 @@ void create_device(Context &c, bool swapchain, const std::function<bool(VkPhysic
         auto want13 = vk<VkPhysicalDeviceVulkan13Features>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
         want13.dynamicRendering = VK_TRUE;
         want13.synchronization2 = VK_TRUE;
-        auto info = vk<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &want13);
+        // Sampler features the host's quality settings use (R23 anisotropy, R28 LOD bias).
+        auto subset = vk<VkPhysicalDevicePortabilitySubsetFeaturesKHR>(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR);
+        auto have = vk<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                                  portability ? static_cast<void *>(&subset) : nullptr);
+        vkGetPhysicalDeviceFeatures2(physical, &have);
+        auto want = vk<VkPhysicalDeviceFeatures2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &want13);
+        want.features.samplerAnisotropy = have.features.samplerAnisotropy;
+        if (portability)
+        {
+            want13.pNext = &subset; // everything the subset offers stays enabled
+            c.sampler_lod_bias = subset.samplerMipLodBias == VK_TRUE;
+        }
+        c.sampler_anisotropy = have.features.samplerAnisotropy == VK_TRUE;
+        auto info = vk<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &want);
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = &queue;
         info.enabledExtensionCount = std::uint32_t(enabled.size());
@@ -222,7 +243,7 @@ RenderBackendInfo describe(const Context &c)
 // One image layout transition with synchronization2.
 void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
                 VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst_stage,
-                VkAccessFlags2 dst_access)
+                VkAccessFlags2 dst_access, std::uint32_t levels = 1)
 {
     auto barrier = vk<VkImageMemoryBarrier2>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
     barrier.srcStageMask = src_stage;
@@ -233,7 +254,7 @@ void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageL
     barrier.newLayout = to;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
     auto dependency = vk<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
     dependency.imageMemoryBarrierCount = 1;
     dependency.pImageMemoryBarriers = &barrier;
@@ -254,13 +275,13 @@ void begin_rendering(VkCommandBuffer cmd, VkImageView view, VkExtent2D extent, R
     info.pColorAttachments = &color;
     vkCmdBeginRendering(cmd, &info);
 }
-VkImageView make_view(VkDevice device, VkImage image, VkFormat format)
+VkImageView make_view(VkDevice device, VkImage image, VkFormat format, std::uint32_t levels = 1)
 {
     auto info = vk<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
     info.image = image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D;
     info.format = format;
-    info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
     VkImageView view{};
     check(vkCreateImageView(device, &info, nullptr, &view), "vkCreateImageView");
     return view;
@@ -339,10 +360,280 @@ void submit(const Context &c, VkCommandBuffer cmd, VkFence fence, VkSemaphore wa
     check(vkQueueSubmit2(c.queue, 1, &info, fence), "vkQueueSubmit2");
 }
 
+// Textures and samplers of a device. Memory comes from VMA (Vulkan Memory Allocator): a Vulkan
+// device allows few memory allocations (often 4096), so textures must share large blocks, which
+// VMA suballocates. Transfers are synchronous for now: a staging buffer, one command buffer, a fence.
+class TextureStore
+{
+    struct Texture
+    {
+        VkImage image{};
+        VmaAllocation allocation{};
+        VkImageView view{};
+        VkFormat format{};
+        RenderTextureFacts facts;
+    };
+    struct Staging
+    {
+        VmaAllocator allocator{};
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        void *mapped{};
+        ~Staging()
+        {
+            if (buffer)
+                vmaDestroyBuffer(allocator, buffer, allocation);
+        }
+    };
+    const Context *c_{};
+    VmaAllocator allocator_{};
+    VkCommandPool pool_{};
+    VkCommandBuffer command_{};
+    VkFence fence_{};
+    std::map<RenderTexture, Texture> textures_;
+    RenderTexture next_{1};
+    std::vector<std::pair<PolygonSamplerDesc, VkSampler>> samplers_;
+
+    void staging(Staging &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VmaAllocationCreateFlags access)
+    {
+        out.allocator = allocator_;
+        auto buffer = vk<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+        buffer.size = bytes;
+        buffer.usage = usage;
+        VmaAllocationCreateInfo create{};
+        create.usage = VMA_MEMORY_USAGE_AUTO;
+        create.flags = access | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo info{};
+        check(vmaCreateBuffer(allocator_, &buffer, &create, &out.buffer, &out.allocation, &info), "vmaCreateBuffer");
+        out.mapped = info.pMappedData;
+    }
+    VkCommandBuffer begin()
+    {
+        check(vkResetCommandBuffer(command_, 0), "vkResetCommandBuffer");
+        auto begin = vk<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(command_, &begin), "vkBeginCommandBuffer");
+        return command_;
+    }
+    void finish()
+    {
+        check(vkEndCommandBuffer(command_), "vkEndCommandBuffer");
+        check(vkResetFences(c_->device, 1, &fence_), "vkResetFences");
+        submit(*c_, command_, fence_, VK_NULL_HANDLE, 0, VK_NULL_HANDLE);
+        check(vkWaitForFences(c_->device, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    }
+    const Texture &find(RenderTexture texture) const
+    {
+        const auto found = textures_.find(texture);
+        if (found == textures_.end())
+            throw VulkanError("unknown render texture");
+        return found->second;
+    }
+    void release(Texture &texture)
+    {
+        vkDestroyImageView(c_->device, texture.view, nullptr);
+        vmaDestroyImage(allocator_, texture.image, texture.allocation);
+    }
+
+  public:
+    void create(const Context &c)
+    {
+        c_ = &c;
+        VmaVulkanFunctions functions{};
+        functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+        functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+        VmaAllocatorCreateInfo info{};
+        info.physicalDevice = c.physical;
+        info.device = c.device;
+        info.instance = c.instance;
+        info.vulkanApiVersion = VK_API_VERSION_1_3;
+        info.pVulkanFunctions = &functions;
+        check(vmaCreateAllocator(&info, &allocator_), "vmaCreateAllocator");
+        auto pool = vk<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+        pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pool.queueFamilyIndex = c.family;
+        check(vkCreateCommandPool(c.device, &pool, nullptr, &pool_), "vkCreateCommandPool");
+        auto alloc = vk<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+        alloc.commandPool = pool_;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc.commandBufferCount = 1;
+        check(vkAllocateCommandBuffers(c.device, &alloc, &command_), "vkAllocateCommandBuffers");
+        auto fence = vk<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+        check(vkCreateFence(c.device, &fence, nullptr, &fence_), "vkCreateFence");
+    }
+    void destroy()
+    {
+        if (!c_)
+            return;
+        for (auto &[id, texture] : textures_)
+            release(texture);
+        textures_.clear();
+        for (auto &[desc, sampler] : samplers_)
+            vkDestroySampler(c_->device, sampler, nullptr);
+        samplers_.clear();
+        vkDestroyFence(c_->device, fence_, nullptr);
+        vkDestroyCommandPool(c_->device, pool_, nullptr);
+        vmaDestroyAllocator(allocator_);
+        c_ = nullptr;
+    }
+    RenderTexture upload(std::uint32_t width, std::uint32_t height, std::span<const std::uint16_t> pixels,
+                         const PolygonTextureProfile &profile)
+    {
+        if (width == 0 || height == 0 || width > 16384 || height > 16384 ||
+            pixels.size() != std::size_t(width) * height)
+            throw VulkanError("polygon A1R5G5B5 upload dimensions");
+        // A1R5G5B5_UNORM_PACK16 has DXGI_FORMAT_B5G5R5A1_UNORM's bit layout: A15, R14..10, G9..5, B4..0.
+        const bool wide = profile.high_precision;
+        const VkFormat format = wide ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_A1R5G5B5_UNORM_PACK16;
+        VkFormatProperties support;
+        vkGetPhysicalDeviceFormatProperties(c_->physical, format, &support);
+        constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((support.optimalTilingFeatures & required) != required)
+            throw VulkanError("device cannot sample this polygon texture format");
+        const host_texture_processing::Shape shape{profile.edge_fix, wide, profile.mipmaps};
+        const auto request = host_texture_processing::request_for(shape, width, height);
+        const auto levels = request.levels;
+        const auto prepared = host_texture_processing::prepare(width, height, pixels, request);
+        if (prepared && !wide && !prepared->edge_fixed.empty())
+            pixels = prepared->edge_fixed;
+
+        const std::size_t texel = wide ? 4 : 2;
+        std::vector<VkBufferImageCopy> regions(levels);
+        VkDeviceSize bytes = 0;
+        for (std::uint32_t level = 0; level < levels; ++level)
+        {
+            const auto w = std::max(width >> level, 1u), h = std::max(height >> level, 1u);
+            auto &region = regions[level];
+            region.bufferOffset = bytes;
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+            region.imageExtent = {w, h, 1};
+            bytes += (VkDeviceSize(w) * h * texel + 3) & ~VkDeviceSize(3); // offsets stay texel aligned
+        }
+        Staging source;
+        staging(source, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+        for (std::uint32_t level = 0; level < levels; ++level)
+        {
+            const auto *data = wide ? static_cast<const void *>(prepared->wide[level].data())
+                                    : (level == 0 ? static_cast<const void *>(pixels.data())
+                                                  : static_cast<const void *>(prepared->mips[level - 1].data()));
+            const auto extent = regions[level].imageExtent;
+            std::memcpy(static_cast<std::byte *>(source.mapped) + regions[level].bufferOffset, data,
+                        std::size_t(extent.width) * extent.height * texel);
+        }
+        check(vmaFlushAllocation(allocator_, source.allocation, 0, VK_WHOLE_SIZE), "vmaFlushAllocation");
+
+        Texture texture;
+        texture.format = format;
+        texture.facts = {width, height, levels, wide};
+        auto image = vk<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = format;
+        image.extent = {width, height, 1};
+        image.mipLevels = levels;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VmaAllocationCreateInfo memory{};
+        memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        check(vmaCreateImage(allocator_, &image, &memory, &texture.image, &texture.allocation, nullptr), "vmaCreateImage");
+        try
+        {
+            texture.view = make_view(c_->device, texture.image, format, levels);
+            auto cmd = begin();
+            transition(cmd, texture.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, levels);
+            vkCmdCopyBufferToImage(cmd, source.buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels,
+                                   regions.data());
+            transition(cmd, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, levels);
+            finish();
+        }
+        catch (...)
+        {
+            release(texture);
+            throw;
+        }
+        const auto id = next_++;
+        textures_.emplace(id, texture);
+        return id;
+    }
+    RenderTextureFacts facts(RenderTexture texture) const
+    {
+        return find(texture).facts;
+    }
+    void destroy_texture(RenderTexture id)
+    {
+        auto &texture = const_cast<Texture &>(find(id));
+        vkDeviceWaitIdle(c_->device); // a frame in flight may still sample it
+        release(texture);
+        textures_.erase(id);
+    }
+    std::vector<std::uint8_t> read(RenderTexture id, std::uint32_t level)
+    {
+        const auto &texture = find(id);
+        if (level >= texture.facts.levels)
+            throw VulkanError("render texture level out of range");
+        const auto w = std::max(texture.facts.width >> level, 1u), h = std::max(texture.facts.height >> level, 1u);
+        const std::size_t bytes = std::size_t(w) * h * (texture.facts.wide ? 4 : 2);
+        Staging target;
+        staging(target, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
+        auto cmd = begin();
+        transition(cmd, texture.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, texture.facts.levels);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+        region.imageExtent = {w, h, 1};
+        vkCmdCopyImageToBuffer(cmd, texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.buffer, 1, &region);
+        transition(cmd, texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, texture.facts.levels);
+        auto host = vk<VkMemoryBarrier2>(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2);
+        host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        auto dependency = vk<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+        dependency.memoryBarrierCount = 1;
+        dependency.pMemoryBarriers = &host;
+        vkCmdPipelineBarrier2(cmd, &dependency);
+        finish();
+        check(vmaInvalidateAllocation(allocator_, target.allocation, 0, VK_WHOLE_SIZE), "vmaInvalidateAllocation");
+        const auto *data = static_cast<const std::uint8_t *>(target.mapped);
+        return {data, data + bytes};
+    }
+    VkSampler sampler(const PolygonSamplerDesc &desc)
+    {
+        for (const auto &[known, sampler] : samplers_)
+            if (known == desc)
+                return sampler;
+        auto info = vulkan_sampler_info(desc);
+        // Features this device does not have fall back to the plain filter (documented).
+        if (!c_->sampler_anisotropy)
+            info.anisotropyEnable = VK_FALSE;
+        else
+            info.maxAnisotropy = std::min(info.maxAnisotropy, c_->properties.limits.maxSamplerAnisotropy);
+        if (!c_->sampler_lod_bias)
+            info.mipLodBias = 0;
+        VkSampler sampler{};
+        check(vkCreateSampler(c_->device, &info, nullptr, &sampler), "vkCreateSampler");
+        samplers_.emplace_back(desc, sampler);
+        return sampler;
+    }
+    std::size_t sampler_count() const noexcept
+    {
+        return samplers_.size();
+    }
+};
+
 class OffscreenBackend final : public IOffscreenRenderBackend
 {
     Context c_;
     Frames frames_;
+    TextureStore store_;
     VkImage image_{};
     VkDeviceMemory image_memory_{};
     VkImageView view_{};
@@ -409,13 +700,41 @@ class OffscreenBackend final : public IOffscreenRenderBackend
         create_instance(c_, options, {});
         create_device(c_, false, {});
         frames_.create(c_);
+        store_.create(c_);
     }
     ~OffscreenBackend() override
     {
         if (c_.device)
             vkDeviceWaitIdle(c_.device);
         release_target();
+        store_.destroy();
         frames_.destroy();
+    }
+    RenderTexture upload_texture(std::uint32_t width, std::uint32_t height, std::span<const std::uint16_t> pixels,
+                                 const PolygonTextureProfile &profile) override
+    {
+        if (recording_)
+            throw VulkanError("upload_texture inside a frame");
+        return store_.upload(width, height, pixels, profile);
+    }
+    RenderTextureFacts texture_facts(RenderTexture texture) const override
+    {
+        return store_.facts(texture);
+    }
+    void destroy_texture(RenderTexture texture) override
+    {
+        store_.destroy_texture(texture);
+    }
+    std::vector<std::uint8_t> read_texture(RenderTexture texture, std::uint32_t level) override
+    {
+        if (recording_)
+            throw VulkanError("read_texture inside a frame");
+        return store_.read(texture, level);
+    }
+    std::size_t prepare_sampler(const PolygonSamplerDesc &desc) override
+    {
+        (void)store_.sampler(desc);
+        return store_.sampler_count();
     }
     RenderBackendInfo info() const override
     {
@@ -493,6 +812,7 @@ class WindowBackend final : public IRenderBackend
     Context c_;
     VkSurfaceKHR surface_{};
     Frames frames_;
+    TextureStore store_;
     VkSwapchainKHR swapchain_{};
     VkFormat format_{};
     VkExtent2D extent_{};
@@ -602,6 +922,7 @@ class WindowBackend final : public IRenderBackend
             return supported == VK_TRUE;
         });
         frames_.create(c_);
+        store_.create(c_);
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(window_, &w, &h);
         create_swapchain({std::uint32_t(std::max(w, 0)), std::uint32_t(std::max(h, 0))});
@@ -613,6 +934,7 @@ class WindowBackend final : public IRenderBackend
         release_swapchain();
         if (swapchain_)
             vkDestroySwapchainKHR(c_.device, swapchain_, nullptr);
+        store_.destroy();
         frames_.destroy();
         if (surface_)
             SDL_Vulkan_DestroySurface(c_.instance, surface_, nullptr);
@@ -620,6 +942,21 @@ class WindowBackend final : public IRenderBackend
     RenderBackendInfo info() const override
     {
         return describe(c_);
+    }
+    RenderTexture upload_texture(std::uint32_t width, std::uint32_t height, std::span<const std::uint16_t> pixels,
+                                 const PolygonTextureProfile &profile) override
+    {
+        if (recording_)
+            throw VulkanError("upload_texture inside a frame");
+        return store_.upload(width, height, pixels, profile);
+    }
+    RenderTextureFacts texture_facts(RenderTexture texture) const override
+    {
+        return store_.facts(texture);
+    }
+    void destroy_texture(RenderTexture texture) override
+    {
+        store_.destroy_texture(texture);
     }
     bool begin_frame(RenderExtent target, RenderColor clear) override
     {

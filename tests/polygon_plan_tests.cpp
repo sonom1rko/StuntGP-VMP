@@ -182,6 +182,30 @@ int main()
     s.stage[0][1].reset();
     require(failure_of(s, nullptr, 7) == "polygon device state has no explicit initialization", "COLOROP read first");
 
+    // The sampler decision (R23 upgrade, R28 sharpness, D3DTFP_NONE on a mipped texture).
+    const PolygonSamplerRequest linear{1, 2, 2, 2, 1}, point{3, 3, 1, 1, 1}, nomip{1, 1, 2, 2, 0};
+    PolygonRasterQuality original;
+    auto d = resolve_polygon_sampler(linear, original, 1);
+    require(d.min_linear && d.mag_linear && !d.mip_linear && !d.anisotropic && d.max_anisotropy == 1 && d.address_u == 1 &&
+                d.address_v == 2 && !d.single_level && d.mip_lod_bias == 0,
+            "original filter, no mips: the plain descriptor");
+    require(resolve_polygon_sampler(linear, original, 4).single_level, "D3DTFP_NONE on a mipped texture: level 0 only");
+    require(resolve_polygon_sampler(nomip, original, 1).single_level, "MIPFILTER 0: level 0 only");
+    PolygonRasterQuality trilinear;
+    trilinear.filter = PolygonRasterQuality::Filter::trilinear;
+    trilinear.texture_sharpness = 2;
+    d = resolve_polygon_sampler(linear, trilinear, 4);
+    require(d.mip_linear && !d.anisotropic && !d.single_level && d.mip_lod_bias == -0.5f, "trilinear upgrade with sharpness");
+    PolygonRasterQuality anisotropic;
+    anisotropic.filter = PolygonRasterQuality::Filter::anisotropic;
+    anisotropic.anisotropy = 8;
+    d = resolve_polygon_sampler(nomip, anisotropic, 4);
+    require(d.anisotropic && d.max_anisotropy == 8 && d.mip_linear && !d.single_level && d.mip_lod_bias == 0,
+            "anisotropic upgrade uses the whole chain");
+    d = resolve_polygon_sampler(point, anisotropic, 4);
+    require(!d.anisotropic && !d.min_linear && !d.mag_linear && d.single_level && d.max_anisotropy == 1,
+            "POINT requests are never upgraded");
+
     std::cout << "{\"passed\":" << (failures == 0 ? "true" : "false") << "}\n";
     return failures == 0 ? 0 : 1;
 }

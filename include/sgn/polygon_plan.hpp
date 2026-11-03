@@ -1,6 +1,7 @@
 #pragma once
 #include "sgn/polygon_command_capture.hpp"
 #include "sgn/polygon_device_state.hpp"
+#include "sgn/polygon_texture_types.hpp"
 #include <bit>
 #include <cstddef>
 #include <cstring>
@@ -38,6 +39,22 @@ struct PolygonSamplerRequest
     std::uint32_t address_u{}, address_v{}, mag{}, min{}, mip{};
     auto operator<=>(const PolygonSamplerRequest &) const = default;
 };
+
+// The sampler a backend creates for a planned stage: the game's request with the host's
+// raster quality applied (R23 trilinear/anisotropic upgrade, R28 sharpness) and the bound
+// texture's mip count. W addressing is always clamp, comparison is off, the minimum LOD is 0.
+struct PolygonSamplerDesc
+{
+    bool min_linear{}, mag_linear{}, mip_linear{};
+    bool anisotropic{};
+    std::uint32_t max_anisotropy{1};
+    std::uint32_t address_u{}, address_v{}; // 1 wrap, 2 mirror, 3 clamp
+    float mip_lod_bias{};
+    bool single_level{}; // level 0 only (maximum LOD 0), else no maximum
+    bool operator==(const PolygonSamplerDesc &) const = default;
+};
+PolygonSamplerDesc resolve_polygon_sampler(const PolygonSamplerRequest &, const PolygonRasterQuality &,
+                                           std::uint32_t texture_mip_levels) noexcept;
 
 struct PolygonStatePlan
 {

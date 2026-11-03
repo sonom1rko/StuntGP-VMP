@@ -123,12 +123,19 @@ if(NOT Vulkan_FOUND)
   message(FATAL_ERROR "Vulkan >= 1.3 non trovato. macOS: brew install molten-vk vulkan-loader vulkan-headers; "
                       "Linux: vedi tools/porting/linux-baseline.Dockerfile.")
 endif()
-add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp)
-target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan)
+add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
+target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan
+  host_texture_upscale)
+# Vendored Vulkan Memory Allocator 3.0.1 (MIT): third-party code, its warnings are not ours.
+target_include_directories(sgn_render_vulkan SYSTEM PRIVATE third_party/vma)
+set_source_files_properties(src/render/vma_implementation.cpp PROPERTIES COMPILE_OPTIONS "-w")
 if(BUILD_TESTING)
   add_executable(render_vulkan_offscreen_tests tests/render_vulkan_offscreen_tests.cpp)
   target_link_libraries(render_vulkan_offscreen_tests PRIVATE sgn_render_vulkan)
   add_test(NAME render_vulkan_offscreen_contracts COMMAND render_vulkan_offscreen_tests)
+  add_executable(render_vulkan_texture_tests tests/render_vulkan_texture_tests.cpp)
+  target_link_libraries(render_vulkan_texture_tests PRIVATE sgn_render_vulkan)
+  add_test(NAME render_vulkan_texture_contracts COMMAND render_vulkan_texture_tests)
 endif()
 # Hands-on check of the window backend (swapchain): build/sgn_vulkan_demo.
 add_executable(sgn_vulkan_demo tools/porting/vulkan_demo.cpp)

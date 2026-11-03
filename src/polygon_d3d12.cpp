@@ -319,38 +319,22 @@ constexpr D3D12_INPUT_ELEMENT_DESC reprojection_input[]{
     {"COLOR", 1, DXGI_FORMAT_R32_UINT, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"BLENDINDICES", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
-// The D3D12 descriptor of a planned stage's sampler request (polygon_plan.cpp checked its domain).
+// The D3D12 descriptor of a planned stage's sampler (Fase 4.3: the decisions are polygon_plan.cpp's).
 D3D12_SAMPLER_DESC sampler(const PolygonSamplerRequest &request, const PolygonRasterQuality &quality,
                            const PolygonGpuTexture &bound)
 {
-    const auto u = request.address_u, v = request.address_v, mag = request.mag, min = request.min, mip = request.mip;
+    const auto shared = resolve_polygon_sampler(request, quality, bound.resource->GetDesc().MipLevels);
     D3D12_SAMPLER_DESC s{};
-    s.Filter = static_cast<D3D12_FILTER>((min == 2 ? 0x10 : 0) | (mag == 2 ? 4 : 0) | (mip == 2 ? 1 : 0));
-    s.AddressU = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(u);
-    s.AddressV = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(v);
+    s.Filter = shared.anisotropic ? D3D12_FILTER_ANISOTROPIC
+                                  : static_cast<D3D12_FILTER>((shared.min_linear ? 0x10 : 0) |
+                                                              (shared.mag_linear ? 4 : 0) | (shared.mip_linear ? 1 : 0));
+    s.AddressU = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(shared.address_u);
+    s.AddressV = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(shared.address_v);
     s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    s.MaxAnisotropy = 1;
+    s.MaxAnisotropy = shared.max_anisotropy;
     s.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    s.MaxLOD = mip == 0 ? 0 : D3D12_FLOAT32_MAX;
-    // NEW HOST (R23). Only a stage whose game state asks for LINEAR min AND mag
-    // (D3DTFN_LINEAR/D3DTFG_LINEAR) is upgraded; its MIPFILTER (the game has no
-    // mips, so it requests D3DTFP_NONE) is overridden to use the whole chain.
-    // POINT requests and Filter::original keep the descriptor above, except
-    // that D3DTFP_NONE (1) on a texture that now HAS mips samples level 0 only,
-    // which is what NONE means (the pre-R23 mapping never met a mipped texture).
-    if (quality.filter != PolygonRasterQuality::Filter::original && min == 2 && mag == 2)
-    {
-        const bool anisotropic = quality.filter == PolygonRasterQuality::Filter::anisotropic;
-        s.Filter = anisotropic ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-        s.MaxAnisotropy = anisotropic ? quality.anisotropy : 1u;
-        s.MinLOD = 0;
-        s.MaxLOD = D3D12_FLOAT32_MAX;
-        // NEW HOST (R28): texture_sharpness, higher = sharper (upgraded stages only).
-        if (quality.texture_sharpness != 0)
-            s.MipLODBias = -0.25f * static_cast<float>(quality.texture_sharpness);
-    }
-    else if (mip == 1 && bound.resource->GetDesc().MipLevels > 1)
-        s.MaxLOD = 0;
+    s.MipLODBias = shared.mip_lod_bias;
+    s.MaxLOD = shared.single_level ? 0 : D3D12_FLOAT32_MAX;
     return s;
 }
 std::size_t align_up(std::size_t value, std::size_t alignment)
