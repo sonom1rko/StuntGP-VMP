@@ -151,7 +151,29 @@ add_custom_command(OUTPUT ${sgn_shader_dir}/polygon_ps_spv.h
   COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} --shift-sampler-binding 2 -e ps -S frag --vn sgn_polygon_ps
           ${sgn_shader_dir}/polygon.hlsl -o ${sgn_shader_dir}/polygon_ps_spv.h
   DEPENDS ${sgn_shader_dir}/polygon.hlsl VERBATIM)
-add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_dir}/polygon_vs_spv.h ${sgn_shader_dir}/polygon_ps_spv.h)
+# Fase 4.5: the SDR gamma pass, the same way, from sdr_gamma_d3d12.cpp (its first shader text). The
+# ramp's constant buffer takes binding 1, after the image at binding 0.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/sdr_gamma_d3d12.cpp)
+file(READ src/sdr_gamma_d3d12.cpp sgn_gamma_source)
+string(FIND "${sgn_gamma_source}" "constexpr char shader[] = R\"(" sgn_shader_begin)
+if(sgn_shader_begin EQUAL -1)
+  message(FATAL_ERROR "sdr_gamma_d3d12.cpp: shader text not found")
+endif()
+math(EXPR sgn_shader_begin "${sgn_shader_begin} + ${sgn_shader_marker}")
+string(SUBSTRING "${sgn_gamma_source}" ${sgn_shader_begin} -1 sgn_gamma_text)
+string(FIND "${sgn_gamma_text}" ")\";" sgn_shader_end)
+string(SUBSTRING "${sgn_gamma_text}" 0 ${sgn_shader_end} sgn_gamma_text)
+file(CONFIGURE OUTPUT ${sgn_shader_dir}/gamma.hlsl CONTENT "${sgn_gamma_text}" @ONLY)
+add_custom_command(OUTPUT ${sgn_shader_dir}/gamma_vs_spv.h
+  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} -e vs -S vert --vn sgn_gamma_vs ${sgn_shader_dir}/gamma.hlsl
+          -o ${sgn_shader_dir}/gamma_vs_spv.h
+  DEPENDS ${sgn_shader_dir}/gamma.hlsl VERBATIM)
+add_custom_command(OUTPUT ${sgn_shader_dir}/gamma_ps_spv.h
+  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} --shift-UBO-binding 1 -e ps -S frag --vn sgn_gamma_ps
+          ${sgn_shader_dir}/gamma.hlsl -o ${sgn_shader_dir}/gamma_ps_spv.h
+  DEPENDS ${sgn_shader_dir}/gamma.hlsl VERBATIM)
+add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_dir}/polygon_vs_spv.h ${sgn_shader_dir}/polygon_ps_spv.h
+                  ${sgn_shader_dir}/gamma_vs_spv.h ${sgn_shader_dir}/gamma_ps_spv.h)
 add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
 target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan
   host_texture_upscale)
@@ -170,6 +192,9 @@ if(BUILD_TESTING)
   add_executable(render_vulkan_polygon_tests tests/render_vulkan_polygon_tests.cpp)
   target_link_libraries(render_vulkan_polygon_tests PRIVATE sgn_render_vulkan)
   add_test(NAME render_vulkan_polygon_contracts COMMAND render_vulkan_polygon_tests)
+  add_executable(render_vulkan_surface_tests tests/render_vulkan_surface_tests.cpp)
+  target_link_libraries(render_vulkan_surface_tests PRIVATE sgn_render_vulkan)
+  add_test(NAME render_vulkan_surface_contracts COMMAND render_vulkan_surface_tests)
 endif()
 # Hands-on check of the window backend (swapchain): build/sgn_vulkan_demo.
 add_executable(sgn_vulkan_demo tools/porting/vulkan_demo.cpp)

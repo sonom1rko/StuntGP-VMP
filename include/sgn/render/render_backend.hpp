@@ -1,5 +1,6 @@
 #pragma once
 #include "sgn/polygon_plan.hpp"
+#include "sgn/sdr_gamma.hpp"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -11,7 +12,7 @@
 // polygon plan (polygon_plan.hpp) on one graphics API; D3D12 (Windows), Vulkan (Linux, macOS via
 // MoltenVK), Metal (macOS, later). The interface grows with each step of docs/FASE4-PROPOSTA.md
 // instead of declaring functions that do nothing yet: 4.2 opens a device and clears a frame, 4.3
-// adds textures, 4.4 draws planned frames.
+// adds textures, 4.4 draws planned frames, 4.5 keeps finished images and presents them.
 namespace sgn::render
 {
 struct RenderExtent
@@ -38,6 +39,10 @@ struct RenderTextureFacts
     bool operator==(const RenderTextureFacts &) const = default;
 };
 
+// An image kept between frames, of the display's format: the front and back images of the source's
+// flip (Renderer's polygon surface roles). 0 is the screen itself.
+using RenderSurface = std::uint64_t;
+
 class IRenderBackend
 {
   public:
@@ -60,6 +65,26 @@ class IRenderBackend
     // samplers (R23, R28). The frame is projected for the target's size.
     virtual void draw(const PolygonFramePlan &, const std::function<RenderTexture(std::uint32_t token)> &texture,
                       const PolygonRasterQuality &) = 0;
+    // The same on a planned canvas (a fitted or widescreen frame). A frame may hold several draws
+    // (the segments of a submission), in order.
+    virtual void draw_on_canvas(const PolygonFramePlan &, const PolygonCanvas &,
+                                const std::function<RenderTexture(std::uint32_t token)> &texture,
+                                const PolygonRasterQuality &) = 0;
+
+    // The size of the display, in pixels: what a frame for the screen must have.
+    virtual RenderExtent display_extent() const = 0;
+    virtual RenderSurface create_surface(RenderExtent) = 0;
+    // Waits for the GPU. Not between begin and end of a frame.
+    virtual void destroy_surface(RenderSurface) = 0;
+    // A source frame, as the D3D12 renderer's polygon frames: black colour, depth cleared to zero,
+    // drawn into an image of the backend, then every pixel goes through the exact gamma ramp
+    // (end_gamma_frame) on its way to `destination`, a surface of `target`'s size or the screen
+    // (0). False when nothing can be drawn: the caller skips the frame.
+    virtual bool begin_gamma_frame(RenderSurface destination, RenderExtent target) = 0;
+    virtual void end_gamma_frame(const SdrGammaRamp &) = 0;
+    // Shows a finished surface, unchanged, as the next image on the screen. False when it cannot be
+    // shown now (a minimised window, a display of another size being rebuilt).
+    virtual bool present_surface(RenderSurface) = 0;
 };
 
 // An offscreen backend also returns its last completed frame, for tests: RGBA8, rows top to
