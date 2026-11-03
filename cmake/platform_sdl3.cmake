@@ -24,6 +24,12 @@ endif()
 
 option(SGN_WITH_SDL3 "Strato piattaforma SDL3 fuori da Windows (Fase 3)" ON)
 if(NOT SGN_WITH_SDL3)
+  # No SDL3: WindowsAudioDevice is the no-output host of platform_audio_null.cpp.
+  if(BUILD_TESTING)
+    add_executable(platform_audio_null_tests tests/platform_audio_null_tests.cpp)
+    target_link_libraries(platform_audio_null_tests PRIVATE source_audio_default_device_session)
+    add_test(NAME platform_audio_null_contracts COMMAND platform_audio_null_tests)
+  endif()
   return()
 endif()
 find_package(SDL3 3.4 CONFIG QUIET)
@@ -46,6 +52,15 @@ if(BUILD_TESTING)
   add_executable(platform_sdl3_audio_tests tests/platform_sdl3_audio_tests.cpp)
   target_link_libraries(platform_sdl3_audio_tests PRIVATE sgn_platform_sdl3_audio)
   add_test(NAME platform_sdl3_audio_contracts COMMAND platform_sdl3_audio_tests)
+endif()
+# 3.3b: WindowsAudioDevice's source DirectSound path on the software DirectSound, in place of
+# the no-output host of platform_audio_null.cpp (portable_host_wiring.cmake).
+set_property(TARGET platform_audio PROPERTY SOURCES src/platform_audio_portable.cpp src/platform_audio_stream_null.cpp)
+target_link_libraries(platform_audio PUBLIC sgn_platform_sdl3_audio)
+if(BUILD_TESTING)
+  add_executable(platform_audio_portable_tests tests/platform_audio_portable_tests.cpp)
+  target_link_libraries(platform_audio_portable_tests PRIVATE source_audio_default_device_session)
+  add_test(NAME platform_audio_portable_contracts COMMAND platform_audio_portable_tests)
 endif()
 # Listening check, not a test: build/sgn_audio_demo plays on the default output device.
 add_executable(sgn_audio_demo tools/porting/audio_demo.cpp)

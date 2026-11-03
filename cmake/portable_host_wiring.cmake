@@ -70,7 +70,7 @@ target_link_libraries(retail_world_material_loading PUBLIC session_effect_resour
 # no Windows header; the audio owner is the no-output host of platform_audio_null.cpp
 # (Fase 3 replaces it). Only the sources the portable targets reach are listed;
 # the menu, renderer and MASM children of race_session stay Windows-only.
-add_library(platform_audio STATIC src/platform_audio_null.cpp)
+add_library(platform_audio STATIC src/platform_audio_null.cpp src/platform_audio_stream_null.cpp)
 target_link_libraries(platform_audio PUBLIC pcm_wave retail_audio_startup)
 add_library(race_session STATIC src/race_session.cpp src/race_session_platform.cpp src/race_session_lifecycle.cpp
                                 src/race_session_vehicle_tick.cpp src/race_session_music.cpp
@@ -131,11 +131,8 @@ add_library(source_audio_default_device STATIC src/source_audio_default_device.c
 target_link_libraries(source_audio_default_device PUBLIC platform_audio source_audio_enumeration)
 add_library(source_audio_default_device_session STATIC src/source_audio_default_device_session.cpp)
 target_link_libraries(source_audio_default_device_session PUBLIC race_session source_audio_default_device)
-if(BUILD_TESTING)
-  add_executable(platform_audio_null_tests tests/platform_audio_null_tests.cpp)
-  target_link_libraries(platform_audio_null_tests PRIVATE source_audio_default_device_session)
-  add_test(NAME platform_audio_null_contracts COMMAND platform_audio_null_tests)
-endif()
+# platform_audio_null_contracts tests platform_audio_null.cpp: it is registered in
+# platform_sdl3.cmake, in the builds that use that host (-DSGN_WITH_SDL3=OFF).
 
 # World frame consumers (Fase 2). source_reconstruction_prefix.cmake, source_world_lighting,
 # host_presentation.cmake and the perf R19/R33 files declare these on Windows; the same

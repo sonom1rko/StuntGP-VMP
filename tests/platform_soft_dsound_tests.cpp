@@ -158,6 +158,16 @@ void creation_rules()
                 (device_caps.dwFlags & DSCAPS_SECONDARY16BIT),
             "device caps: software only");
     require(f.device->SetCooperativeLevel(1, 5) == DSERR_INVALIDPARAM, "cooperative level range");
+    {
+        IDirectSound *card{};
+        require(soft_direct_sound_create({rate, 480, 240, 32}, &card, nullptr) == DS_OK, "device with 3D hardware");
+        DSCAPS c{};
+        c.dwSize = sizeof c;
+        require(card->GetCaps(&c) == DS_OK && c.dwMaxHw3DAllBuffers == 32 && c.dwFreeHw3DAllBuffers == 32 &&
+                    c.dwMaxHwMixingAllBuffers == 32,
+                "configured hardware 3D buffers reported");
+        require(card->Release() == 0, "release device");
+    }
 }
 
 void interfaces_and_references()
@@ -571,7 +581,8 @@ void duplicates_and_lifetime()
     std::vector<float> out(8, 1.0f);
     mixer->render(out);
     require(out[0] == 0 && out[7] == 0, "after the device is released the mixer renders silence");
-    require(dup->Release() == 0, "a buffer outliving its device can still be released");
+    // The duplicate was freed with the device (doc); its pointer is not used again here.
+    dup = nullptr;
 }
 
 void gain_ramp()

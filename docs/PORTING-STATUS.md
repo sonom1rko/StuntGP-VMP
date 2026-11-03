@@ -274,7 +274,11 @@ Decisioni:
 | `IKsPropertySet` presente, ogni proprietà `E_PROP_ID_UNSUPPORTED`: il gioco salta l'EAX (`src/audio_environment.cpp:105`) | come DirectSound software |
 | `DSBCAPS_LOCHARDWARE` accettato e trattato come software | scelta: su Windows senza buffer hardware la creazione dovrebbe fallire, ma il codice d'errore non è documentato e il gioco non lo chiede |
 
-Passi successivi: 3.3b il mixer dietro `WindowsAudioDevice` (al posto di `platform_audio_null.cpp`) e il buffer della musica; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
+| 3.3b | (questo commit) | `src/platform_audio_portable.cpp`: il percorso "source" DirectSound di `WindowsAudioDevice` sul DirectSound software, al posto del backend senza uscita quando SDL3 c'è. Il file è **generato** da `src/platform_audio.cpp` (righe 392..1848) con `tools/porting/platform_audio_portable/` (`extract.py`, `assemble.py`): stesse regole di ammissione, identità, proprietà dei riferimenti e ordine delle chiamate; le uniche differenze sono marcate `NEW PORT` (il dispositivo viene da `create_portable_device` invece dell'import `DirectSoundCreate`; niente host XAudio2 di anteprima, come Windows senza endpoint; niente seam di test Windows del listener; niente asserzioni sul layout Win64 di `DSBUFFERDESC1`). Se cambia il percorso source di Windows, si rigenera. `enumerate`: solo "Primary Sound Driver" (GUID nullo), oppure niente senza uscita. Motore: rilasciare l'ultimo riferimento al dispositivo libera i suoi buffer, come DirectSound (il codice Windows lo presuppone: R35b). Servizi di streaming della musica spostati senza modifiche in `src/platform_audio_stream_null.cpp` (ancora "non portati": 3.3c) | `platform_audio_portable_contracts`: la sequenza di 462090 sul dispositivo software (cooperativo, primario 0x11, 461D4C a 22050 Hz 16 bit, listener con rolloff 1, Doppler 6, fattore di distanza 0,01, campioni 2D 0xE2 e 3D 0x200F2, play/status/stop/duplicate, parametri 004897B8, EAX non supportato, rilascio); con il driver "disk" di SDL il suono suonato arriva all'uscita; `SGN_AUDIO_HW3D=0` spegne il 3D; senza uscita `DSERR_NODRIVER`. `platform_audio_null_contracts` resta il test di `platform_audio_null.cpp` ed è registrato solo nelle build `-DSGN_WITH_SDL3=OFF`, dove quel file è compilato (verificato in `build-nosdl-appleclang-arm64`). Non vale per il nuovo host: il backend nullo rifiuta una seconda 462146 dopo `DSERR_NODRIVER`, mentre Windows (`src/platform_audio.cpp:543`) la ammette quando l'interfaccia trattenuta è nulla; il nuovo host è il codice Windows, quindi segue Windows. Pulito con AddressSanitizer, LeakSanitizer e UBSan (GCC 14, aarch64). 383 artefatti su 385 sulle cinque configurazioni (gli stessi vecchi di F) |
+
+**Audio 3D: la scelta di `SGN_AUDIO_HW3D`** (decisa il 3 novembre 2026: opzione configurabile). Il gioco accende il suo percorso DirectSound 3D solo se `GetCaps` riporta almeno 8 buffer 3D hardware (461D60). Valore predefinito 32, come una scheda 3D dell'epoca: il gioco usa distanza, Doppler e coni del mixer. `SGN_AUDIO_HW3D=0` riporta 0 buffer, come DirectSound software su Windows da Vista in poi, che con buona probabilità è il comportamento del gioco su Windows oggi (non verificato): il gioco spegne il 3D e usa solo volume e pan 2D.
+
+Passi successivi: 3.3c servizi di streaming della musica (lettura WAV al posto di MMIO, timer, unità disco) e il buffer della musica; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
 
 ## Cause aperte
 
@@ -287,7 +291,7 @@ Passi successivi: 3.3b il mixer dietro `WindowsAudioDevice` (al posto di `platfo
 
 Sui 59 sorgenti, 54 compilano su Linux. I 5 esclusi sono D3D12, WinMM e x87.
 
-**Audio senza dispositivo** (`src/platform_audio_null.cpp`, fino alla Fase 3). Ogni chiamata si comporta come `src/platform_audio.cpp` su un PC Windows senza hardware audio:
+**Audio senza dispositivo** (`src/platform_audio_null.cpp`; dalla Fase 3.3b solo nelle build con `-DSGN_WITH_SDL3=OFF`, altrimenti c'è `src/platform_audio_portable.cpp`). Ogni chiamata si comporta come `src/platform_audio.cpp` su un PC Windows senza hardware audio:
 
 | Chiamata | Risposta | Come su Windows |
 |---|---|---|

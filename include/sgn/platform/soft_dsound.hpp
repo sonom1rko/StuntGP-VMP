@@ -261,9 +261,14 @@ struct SoftDirectSoundConfig
     // A change of volume, pan or 3D gains is ramped linearly over this many output frames
     // (5 ms at 48 kHz) so that it does not click; 0 applies it at once.
     DWORD gain_ramp_frames = 240;
+    // Hardware buffers GetCaps reports (all mixing and 3D counts). A software device reports 0,
+    // as DirectSound does on Windows Vista and later; nothing else depends on this value.
+    DWORD hardware_3d_buffers = 0;
 };
 // The audio-thread side of one device: interleaved stereo float at output_rate. Stays valid
-// after the last IDirectSound reference is released (it then renders silence).
+// after the last IDirectSound reference is released (it then renders silence). As in
+// DirectSound, releasing the last device reference frees every buffer of the device: their
+// interface pointers must not be used afterwards.
 class SoftMixer
 {
   public:

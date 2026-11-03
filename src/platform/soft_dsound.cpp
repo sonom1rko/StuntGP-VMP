@@ -145,6 +145,7 @@ struct Core final : SoftMixer
     DWORD cooperative_level{};
     DWORD speaker_config = DSSPEAKER_STEREO;
     Buffer *primary{};
+    std::vector<Buffer *> objects; // every buffer of the device, freed with it
 
     explicit Core(const SoftDirectSoundConfig &c) : config(c) {}
     DWORD output_rate() const noexcept override
@@ -668,6 +669,7 @@ class Buffer final : public IDirectSoundBuffer
   public:
     Buffer(std::shared_ptr<Core> c, Voice v, bool primary) : core(std::move(c)), voice(std::move(v)), is_primary(primary)
     {
+        core->objects.push_back(this);
         if (is_primary)
             return;
         std::lock_guard lock(core->mutex);
@@ -675,6 +677,7 @@ class Buffer final : public IDirectSoundBuffer
     }
     ~Buffer()
     {
+        std::erase(core->objects, this);
         if (core->primary == this)
             core->primary = nullptr;
         if (is_primary)
@@ -985,12 +988,14 @@ class Device final : public IDirectSound
             return 0;
         if (--refs != 0)
             return refs;
-        // DirectSound frees the buffers with the device; here they stay valid objects but are
-        // no longer mixed (the mixer renders silence).
+        // doc: DirectSound frees the device's buffers with the device; the mixer then renders silence.
         {
             std::lock_guard lock(core->mutex);
             core->device_alive = false;
         }
+        const auto objects = core->objects;
+        for (auto *object : objects)
+            delete object;
         delete this;
         return 0;
     }
@@ -1068,6 +1073,12 @@ class Device final : public IDirectSound
         caps->dwMinSecondarySampleRate = DSBFREQUENCY_MIN;
         caps->dwMaxSecondarySampleRate = DSBFREQUENCY_MAX;
         caps->dwPrimaryBuffers = 1;
+        const DWORD hardware = core->config.hardware_3d_buffers;
+        caps->dwMaxHwMixingAllBuffers = caps->dwMaxHwMixingStaticBuffers = caps->dwMaxHwMixingStreamingBuffers = hardware;
+        caps->dwFreeHwMixingAllBuffers = caps->dwFreeHwMixingStaticBuffers = caps->dwFreeHwMixingStreamingBuffers =
+            hardware;
+        caps->dwMaxHw3DAllBuffers = caps->dwMaxHw3DStaticBuffers = caps->dwMaxHw3DStreamingBuffers = hardware;
+        caps->dwFreeHw3DAllBuffers = caps->dwFreeHw3DStaticBuffers = caps->dwFreeHw3DStreamingBuffers = hardware;
         return DS_OK;
     }
     HRESULT DuplicateSoundBuffer(IDirectSoundBuffer *original, IDirectSoundBuffer **out) override
