@@ -278,6 +278,8 @@ Decisioni:
 
 **Audio 3D: la scelta di `SGN_AUDIO_HW3D`** (decisa il 3 novembre 2026: opzione configurabile). Il gioco accende il suo percorso DirectSound 3D solo se `GetCaps` riporta almeno 8 buffer 3D hardware (461D60). Valore predefinito 32, come una scheda 3D dell'epoca: il gioco usa distanza, Doppler e coni del mixer. `SGN_AUDIO_HW3D=0` riporta 0 buffer, come DirectSound software su Windows da Vista in poi, che con buona probabilità è il comportamento del gioco su Windows oggi (non verificato): il gioco spegne il 3D e usa solo volume e pan 2D.
 
+| 3.3c-1 | (questo commit) | MMIO di sola lettura (`sgn::platform::mmio`, `src/platform/mmio.cpp`, solo C++ standard): `open`, `read`, `seek`, `descend` (anche `MMIO_FINDCHUNK`/`FINDRIFF`/`FINDLIST` dentro un blocco padre), `ascend`, `close`, con i valori di ritorno e i codici d'errore di `mmsystem.h` e le regole RIFF della documentazione Microsoft (blocchi allineati a 2 byte, tipo di forma o di lista per RIFF e LIST). Serve al lettore WAV della musica (45FFD0, 4604E0) | `platform_mmio_contracts`: un WAV costruito nel test (fmt, LIST, un blocco dispari con padding, data, un blocco dopo RIFF): ricerche, limiti del padre, posizioni dopo `descend`/`ascend`, letture corte, file troncato, errori di apertura; mutazioni del padding, del limite del padre e del tipo di forma rilevate. 385 artefatti su 387 |
+
 Passi successivi: 3.3c servizi di streaming della musica (lettura WAV al posto di MMIO, timer, unità disco) e il buffer della musica; 3.4 tastiera (`DIK`) e joystick (`DIJOYSTATE`); 3.5 finestra e messaggi `WM_*`; 3.6 programma di prova.
 
 ## Cause aperte
