@@ -118,9 +118,9 @@ std::vector<retail::SourceWindowMessage> window_messages_of(const SDL_Event &e, 
     return out;
 }
 
-SdlWindow::SdlWindow(const char *title, int width, int height)
+SdlWindow::SdlWindow(const char *title, int width, int height, std::uint64_t flags)
 {
-    window_ = SDL_CreateWindow(title, width, height, 0);
+    window_ = SDL_CreateWindow(title, width, height, SDL_WindowFlags(flags));
     if (!window_)
         throw SdlError(std::string("SDL_CreateWindow: ") + SDL_GetError());
     SDL_StartTextInput(window_);

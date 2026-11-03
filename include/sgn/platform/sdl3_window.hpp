@@ -46,7 +46,8 @@ std::vector<retail::SourceWindowMessage> window_messages_of(const SDL_Event &, s
 class SdlWindow final
 {
   public:
-    SdlWindow(const char *title, int width, int height); // throws SdlError
+    // flags: extra SDL_WindowFlags (SDL_WINDOW_VULKAN for a Vulkan surface). Throws SdlError.
+    SdlWindow(const char *title, int width, int height, std::uint64_t flags = 0);
     ~SdlWindow();
     SdlWindow(const SdlWindow &) = delete;
     SdlWindow &operator=(const SdlWindow &) = delete;

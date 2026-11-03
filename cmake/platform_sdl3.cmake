@@ -116,6 +116,23 @@ if(BUILD_TESTING)
   target_link_libraries(platform_sdl3_window_tests PRIVATE sgn_platform_sdl3_window)
   add_test(NAME platform_sdl3_window_contracts COMMAND platform_sdl3_window_tests)
 endif()
+# Fase 4.2: the Vulkan 1.3 rendering backend (docs/FASE4-PROPOSTA.md). macOS: brew install molten-vk
+# vulkan-loader vulkan-headers; Linux images: libvulkan-dev and lavapipe (mesa-vulkan-drivers).
+find_package(Vulkan 1.3 QUIET)
+if(NOT Vulkan_FOUND)
+  message(FATAL_ERROR "Vulkan >= 1.3 non trovato. macOS: brew install molten-vk vulkan-loader vulkan-headers; "
+                      "Linux: vedi tools/porting/linux-baseline.Dockerfile.")
+endif()
+add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp)
+target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan)
+if(BUILD_TESTING)
+  add_executable(render_vulkan_offscreen_tests tests/render_vulkan_offscreen_tests.cpp)
+  target_link_libraries(render_vulkan_offscreen_tests PRIVATE sgn_render_vulkan)
+  add_test(NAME render_vulkan_offscreen_contracts COMMAND render_vulkan_offscreen_tests)
+endif()
+# Hands-on check of the window backend (swapchain): build/sgn_vulkan_demo.
+add_executable(sgn_vulkan_demo tools/porting/vulkan_demo.cpp)
+target_link_libraries(sgn_vulkan_demo PRIVATE sgn_render_vulkan sgn_platform_sdl3_window)
 # 3.6: hands-on check of the whole platform layer (window, 44E6D0 messages, keyboard, joystick,
 # software DirectSound): build/sgn_platform_demo.
 add_executable(sgn_platform_demo tools/porting/platform_demo.cpp)
