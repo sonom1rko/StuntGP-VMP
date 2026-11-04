@@ -230,6 +230,9 @@ PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &c, cons
     // pipeline cannot. Their triangles touching such a vertex are not
     // rasterized; every other draw keeps the hard requirement.
     const bool screen_fan = c.type == 6 && !c.indexed && c.flags == 0x14;
+    // PORT-FIX-016: the 433F40 world lists (type 4, indexed, flags 1Ch) of a frame whose camera
+    // has not settled, with the same treatment.
+    const bool world_list = c.type == 4 && c.indexed && c.flags == 0x1c;
     bool screen_flat = true; // NEW HOST (R28): every vertex at the first vertex's RHW bits
     // NEW HOST (R30 perf_renderer): finite_word == std::isfinite(bit_cast<float>) (no CRT call).
     for (std::size_t vertex_index = 0; vertex_index < c.vertices.size(); ++vertex_index)
@@ -240,7 +243,7 @@ PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &c, cons
             require(polygon_finite_word(w[i]), "nonfinite polygon GPU XYZRHW");
         if (!(std::bit_cast<float>(w[3]) > 0))
         {
-            if (screen_fan)
+            if (screen_fan || world_list)
             {
                 payload.drop_nonpositive_rhw = true;
                 continue;

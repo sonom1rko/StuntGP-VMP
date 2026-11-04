@@ -115,7 +115,7 @@ struct PolygonDrawPayload
     std::size_t used{};        // elements: indices if indexed, else vertices
     std::size_t index_count{}; // indices the draw records (a fan is expanded to a triangle list)
     bool uses_indices{};
-    bool drop_nonpositive_rhw{}; // PORT-FIX-012: 432F60 fan triangles behind the camera
+    bool drop_nonpositive_rhw{}; // PORT-FIX-012, 016: triangles behind the camera
     bool screen_flat{};          // R28: every vertex at the first vertex's RHW bits
 };
 PolygonDrawPayload check_polygon_draw_payload(const CapturedPolygonDraw &, const std::array<std::uint32_t, 24> &constants,
@@ -238,6 +238,18 @@ PolygonGeometryBytes write_polygon_geometry(const Draws &draws, std::byte *verte
                 *out++ = at(0);
                 *out++ = at(i);
                 *out++ = at(i + 1);
+            }
+        }
+        else if (draw.drop_nonpositive_rhw)
+        { // PORT-FIX-016: a triangle list of the 433F40 world lists, as the fan above
+            const auto behind = [&](std::size_t i) {
+                return !(std::bit_cast<float>(c.vertices[c.indices[i]].words[3]) > 0);
+            };
+            for (std::size_t i = 0; i + 2 < c.indices.size(); i += 3)
+            {
+                const bool dropped = behind(i) || behind(i + 1) || behind(i + 2);
+                for (std::size_t corner = 0; corner < 3; ++corner)
+                    *out++ = base + c.indices[dropped ? i : i + corner];
             }
         }
         else

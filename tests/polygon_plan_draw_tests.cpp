@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 // NEW (porting macOS/Linux, Fase 4.1b): the shared draw checks and geometry writer extracted from
@@ -144,6 +145,22 @@ int main()
     require(failure([&] { (void)check_polygon_draw_payload(world_fan, textured, 0); }).starts_with(
                 "polygon GPU requires positive reciprocal W"),
             "PORT-FIX-012 only for flags 14h fans");
+    // PORT-FIX-016: the indexed triangle lists of 433F40 (type 4, flags 1Ch) too, and no other kind.
+    auto world_list = draw(4, {vertex(0, 0, 1), vertex(10, 0, 1), vertex(0, 10, -1), vertex(10, 10, 1)}, {0, 1, 3, 1, 2, 3},
+                           0x1c);
+    p = check_polygon_draw_payload(world_list, textured, 0);
+    require(p.drop_nonpositive_rhw && p.uses_indices && p.index_count == 6 && !p.screen_flat,
+            "world list: behind-camera vertex tolerated");
+    auto other_list = world_list;
+    other_list.flags = 0x14;
+    require(failure([&] { (void)check_polygon_draw_payload(other_list, textured, 0); }).starts_with(
+                "polygon GPU requires positive reciprocal W"),
+            "PORT-FIX-016 only for flags 1Ch");
+    auto world_strip = world_list;
+    world_strip.type = 5;
+    require(failure([&] { (void)check_polygon_draw_payload(world_strip, textured, 0); }).starts_with(
+                "polygon GPU requires positive reciprocal W"),
+            "PORT-FIX-016 only for triangle lists");
     auto one_vertex = draw(6, {vertex(0, 0, 1)}, {}, 0x14);
     require(check_polygon_draw_payload(one_vertex, textured, 0).index_count == 0, "a fan of 1 vertex: 0 indices");
     auto short_fan = draw(6, {vertex(0, 0, 1), vertex(1, 1, 1)}, {}, 0x14);
@@ -169,6 +186,25 @@ int main()
     std::vector<std::uint32_t> fan_indices(6);
     (void)write_polygon_geometry(one, vertices.data(), fan_indices.data(), 0.0f, 0.0f);
     require(fan_indices == std::vector<std::uint32_t>{0, 1, 2, 0, 0, 0}, "only the triangle touching RHW <= 0");
+    // PORT-FIX-016: only the triangle touching it, as zero area at its first corner, at absolute indices.
+    std::vector<Planned> listed{{&world_list, 7, 0, 6, true, true}};
+    std::vector<std::uint32_t> list_indices(6);
+    std::vector<std::byte> list_vertices(11 * 40);
+    (void)write_polygon_geometry(listed, list_vertices.data(), list_indices.data(), 0.0f, 0.0f);
+    require(list_indices == std::vector<std::uint32_t>{7, 8, 10, 8, 8, 8}, "the world list keeps its other triangle");
+    std::vector<Planned> kept{{&world_list, 7, 0, 6, true, false}};
+    (void)write_polygon_geometry(kept, list_vertices.data(), list_indices.data(), 0.0f, 0.0f);
+    require(list_indices == std::vector<std::uint32_t>{7, 8, 10, 8, 9, 10}, "without the flag every triangle stays");
+    // Each corner counts: the same vertex first, then last in its triangle.
+    for (const auto &[order, wanted] : {std::pair{std::vector<std::uint16_t>{2, 1, 3, 0, 1, 3}, std::vector<std::uint32_t>{9, 9, 9, 7, 8, 10}},
+                                        std::pair{std::vector<std::uint16_t>{0, 1, 3, 1, 3, 2}, std::vector<std::uint32_t>{7, 8, 10, 8, 8, 8}}})
+    {
+        auto reordered = world_list;
+        reordered.indices = order;
+        std::vector<Planned> corners{{&reordered, 7, 0, 6, true, true}};
+        (void)write_polygon_geometry(corners, list_vertices.data(), list_indices.data(), 0.0f, 0.0f);
+        require(list_indices == wanted, "a corner behind the camera drops its triangle");
+    }
     auto fan3 = draw(6, {vertex(5, 5, -1), vertex(10, 0, 1), vertex(10, 10, 1), vertex(0, 10, 1)}, {}, 0x14);
     std::vector<Planned> hub{{&fan3, 0, 0, 6, true, true}};
     (void)write_polygon_geometry(hub, vertices.data(), fan_indices.data(), 0.0f, 0.0f);
