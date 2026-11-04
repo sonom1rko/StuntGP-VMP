@@ -103,6 +103,15 @@ class IRenderBackend
     // (0). False when nothing can be drawn: the caller skips the frame.
     virtual bool begin_gamma_frame(RenderSurface destination, RenderExtent target) = 0;
     virtual void end_gamma_frame(const SdrGammaRamp &) = 0;
+    // R28: post effects on the 3D scene only. Announced before begin_gamma_frame, finish_world comes
+    // between the 3D draws and the 2D ones (host_post_process_d3d12.hpp): FXAA runs on what is drawn so
+    // far, the frame goes on with its colour and depth, and end_gamma_frame applies no FXAA.
+    virtual void expect_world_end()
+    {
+    }
+    virtual void finish_world(bool /*fxaa*/)
+    {
+    }
     // Shows a finished surface, unchanged, as the next image on the screen. False when it cannot be
     // shown now (a minimised window, a display of another size being rebuilt).
     virtual bool present_surface(RenderSurface) = 0;

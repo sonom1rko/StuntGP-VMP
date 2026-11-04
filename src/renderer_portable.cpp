@@ -7,6 +7,7 @@
 #include "sgn/polygon_plan.hpp"
 #include "sgn/polygon_submission.hpp"
 #include "sgn/render/backend_select.hpp"
+#include "sgn/host_frame_phase.hpp"
 #include <algorithm>
 #include <mutex>
 #include <thread>
@@ -285,7 +286,10 @@ struct Renderer::Impl
         };
         std::vector<Segment> segments;
         segments.reserve(submission.segments.size());
-        std::size_t draws = 0;
+        std::size_t draws = 0, world_ends = 0, world_end_segment = 0, world_end_draw = 0;
+        const auto is_marker = [](const PolygonGpuInsertion &insertion) {
+            return host_frame_phase::marker_of(insertion).has_value();
+        };
         for (const auto &segment : submission.segments)
         {
             const auto &frame = *segment.device_frame;
@@ -296,21 +300,46 @@ struct Renderer::Impl
                                                    bank_entries.begin(), bank_entries.end(),
                                                    [&](const auto &entry) { return entry.token == token; });
                                                require(found != bank_entries.end(), "polygon texture token not resident");
-                                           });
+                                           },
+                                           is_marker);
             require(same_polygon_state(plan.final_state, frame.final.polygon),
                     "recorded segment final state differs from immutable capture");
             draws += plan.draws.size();
+            for (std::size_t i = 0; i < plan.draws_before_insertion.size(); ++i)
+                if (host_frame_phase::marker_of(frame.polygon_commands->gpu_insertions[i]) ==
+                    host_frame_phase::Marker::world_end)
+                {
+                    ++world_ends;
+                    world_end_segment = segments.size();
+                    world_end_draw = plan.draws_before_insertion[i];
+                }
             segments.push_back({std::move(plan), segment.textures.get()});
         }
+        // R28: exactly one race view has one 3D -> 2D boundary. Anything else keeps the single pass.
+        const bool split = telemetry.fxaa_active && world_ends == 1;
+        if (split)
+            backend->expect_world_end();
         if (!backend->begin_gamma_frame(destination, target))
             return false;
-        for (const auto &segment : segments)
+        for (std::size_t i = 0; i < segments.size(); ++i)
         {
+            auto &segment = segments[i];
             bank.clear();
             for (const auto &entry : segment.textures->entries)
                 bank.emplace(entry.token, backend_texture(entry.resource).id);
-            backend->draw_on_canvas(segment.plan, canvas,
-                                    [&](std::uint32_t token) { return bank.at(token); }, quality);
+            const auto token_texture = [&](std::uint32_t token) { return bank.at(token); };
+            if (split && i == world_end_segment)
+            {
+                // Each half writes its own draws at their places: the regions stay those of the plan.
+                auto hud = segment.plan;
+                hud.draws.erase(hud.draws.begin(), hud.draws.begin() + std::ptrdiff_t(world_end_draw));
+                segment.plan.draws.resize(world_end_draw);
+                backend->draw_on_canvas(segment.plan, canvas, token_texture, quality);
+                backend->finish_world(true);
+                backend->draw_on_canvas(hud, canvas, token_texture, quality);
+            }
+            else
+                backend->draw_on_canvas(segment.plan, canvas, token_texture, quality);
         }
         backend->end_gamma_frame(ramp);
         telemetry.draws = static_cast<unsigned>(draws);

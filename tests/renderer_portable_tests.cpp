@@ -1,3 +1,5 @@
+#include "sgn/host_frame_phase.hpp"
+#include "sgn/host_graphics_settings.hpp"
 #include "sgn/host_wide_layout.hpp"
 #include "sgn/polygon_device_context.hpp"
 #include "sgn/polygon_submission.hpp"
@@ -71,6 +73,44 @@ struct Source
         v.full_height = std::int32_t(logical);
         return v;
     }
+    // A race frame: `views` 3D views, each a quad on the left, then a 2D quad on the right. The phase
+    // markers appear as in the game, while a post effect is on.
+    ImmutablePolygonSubmission race(std::uint32_t world, std::uint32_t overlay, unsigned views = 1)
+    {
+        using host_presentation::Region;
+        const auto initial = context.snapshot();
+        ++tick;
+        context.begin_capture(tick, bank->epoch, limits);
+        require(context.begin_scene() == 0, "begin scene");
+        host_frame_phase::begin_capture(&context, [](void *owner, std::shared_ptr<const PolygonGpuCommand> command) {
+            static_cast<PolygonDeviceContext *>(owner)->insert_gpu_command(std::move(command));
+        });
+        const auto half = [&](float x0, float x1, std::uint32_t colour) {
+            const std::array vertices{vertex(x0 - 0.5f, -0.5f, colour, 0, 0), vertex(x1 - 0.5f, -0.5f, colour, 1, 0),
+                                      vertex(x0 - 0.5f, 31.5f, colour, 0, 1), vertex(x1 - 0.5f, 31.5f, colour, 1, 1)};
+            require(context.draw(5, 0x2c4, vertices, 0x1c, viewport()) == 0, "draw");
+        };
+        for (unsigned view = 0; view < views; ++view)
+        {
+            host_frame_phase::region_changed(Region::overlay2d, Region::world3d);
+            half(0, 16, world);
+            host_frame_phase::region_changed(Region::world3d, Region::overlay2d);
+        }
+        half(16, 32, overlay);
+        host_frame_phase::end_capture();
+        require(context.end_scene() == 0, "end scene");
+        auto frame = context.seal_capture();
+        auto out = std::make_shared<CapturedPolygonSubmission>();
+        out->device = context.identity();
+        out->source_tick = tick;
+        out->initial = initial;
+        out->final = frame->final;
+        out->commands = frame->polygon_commands->commands.size();
+        out->payload_bytes = frame->polygon_commands->payload_bytes;
+        out->events = frame->events.size();
+        out->segments.push_back({frame, bank});
+        return out;
+    }
     // One segment: a full-canvas quad of a colour, textured with `token` when nonzero.
     ImmutablePolygonSubmission quad(std::uint32_t colour, std::uint32_t token = 0, std::uint32_t logical = size)
     {
@@ -116,6 +156,7 @@ class Counting final : public render::IOffscreenRenderBackend
   public:
     explicit Counting(std::unique_ptr<render::IOffscreenRenderBackend> real) : real_(std::move(real)) {}
     int surfaces_created{}, textures_destroyed{};
+    std::string passes; // of the frames since it was cleared: d a canvas draw, F finish_world
     bool destroyed_in_a_frame{};
     render::RenderBackendInfo info() const override
     {
@@ -153,7 +194,17 @@ class Counting final : public render::IOffscreenRenderBackend
                         const std::function<render::RenderTexture(std::uint32_t)> &t,
                         const PolygonRasterQuality &q) override
     {
+        passes += 'd';
         real_->draw_on_canvas(p, c, t, q);
+    }
+    void expect_world_end() override
+    {
+        real_->expect_world_end();
+    }
+    void finish_world(bool fxaa) override
+    {
+        passes += 'F';
+        real_->finish_world(fxaa);
     }
     render::RenderExtent display_extent() const override
     {
@@ -245,13 +296,13 @@ int main()
         render::VulkanOptions vulkan;
         vulkan.validation = true;
         const auto identity = identity_sdr_gamma();
-        auto make = [&](Counting *&raw) {
+        auto make = [&](Counting *&raw, RenderOptions options = {}) {
             auto backend = std::make_unique<Counting>(render::make_vulkan_offscreen_backend(vulkan));
             raw = backend.get();
             // The display of the offscreen backend is the size of its last frame.
             if (backend->begin_frame({size, size}, {0, 0, 0, 1}))
                 backend->end_frame();
-            return std::make_unique<Renderer>(std::move(backend), HWND{}, RenderOptions{});
+            return std::make_unique<Renderer>(std::move(backend), HWND{}, options);
         };
         Counting *raw{};
         auto renderer = make(raw);
@@ -474,6 +525,36 @@ int main()
             auto other = make(other_raw);
             const auto foreign = other->upload_polygon_texture(1, w, h, magenta);
             require(throws([&] { renderer->require_polygon_texture_owner(foreign); }), "another renderer's texture");
+        }
+        // R28: a race frame is split at its marker while FXAA is on, and only then.
+        {
+            auto graphics = host_graphics::current();
+            const auto before = graphics;
+            Counting *post_raw{};
+            RenderOptions following;
+            following.host_graphics = true;
+            auto post = make(post_raw, following);
+            const Shown post_screen{*post_raw};
+            const auto shown_passes = [&](const ImmutablePolygonSubmission &frame) {
+                post_raw->passes.clear();
+                post->present_polygon_submission_transient(frame, identity, false);
+                return post_raw->passes;
+            };
+            graphics.post_anti_aliasing = host_graphics::PostAntiAliasing::off;
+            host_graphics::set(graphics);
+            require(shown_passes(source.race(red, green)) == "d", "no post effect: one pass, no markers");
+            graphics.post_anti_aliasing = host_graphics::PostAntiAliasing::fxaa;
+            host_graphics::set(graphics);
+            const auto split = source.race(red, green);
+            require(shown_passes(split) == "dFd", "FXAA: split at the marker");
+            require(post_screen.at(8, 16) == Rgba{255, 0, 0, 255} && post_screen.at(24, 16) == Rgba{0, 255, 0, 255},
+                    "both halves are shown");
+            require(shown_passes(source.race(red, green, 2)) == "d", "two views: one pass");
+            require(shown_passes(source.quad(blue)) == "d", "no marker: one pass");
+            graphics.post_anti_aliasing = host_graphics::PostAntiAliasing::off;
+            host_graphics::set(graphics);
+            require(shown_passes(split) == "d", "a frame with markers, the effect off: one pass");
+            host_graphics::set(before);
         }
         // Textures may outlive the renderer: their owners find no backend and do nothing.
         {

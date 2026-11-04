@@ -223,6 +223,24 @@ int main()
         require(failure([&] { (void)plan_polygon_frame(with_insertion, state, target, [](std::uint32_t) {}); }) ==
                     "polygon GPU insertions are not planned on this backend",
                 "GPU insertions refused");
+        // NEW (Fase 4.8): insertions the caller takes draw nothing and keep their place among the draws.
+        auto marked = frame;
+        marked.gpu_insertions.resize(3);
+        marked.gpu_insertions[1].before_command = 3;
+        marked.gpu_insertions[2].before_command = marked.commands.size();
+        std::size_t draws_at_3 = 0;
+        for (std::size_t i = 0; i < 3; ++i)
+            draws_at_3 += std::holds_alternative<CapturedPolygonDraw>(marked.commands[i]);
+        const auto accepted = plan_polygon_frame(marked, state, target, [](std::uint32_t) {},
+                                                 [](const PolygonGpuInsertion &) { return true; });
+        require(accepted.draws.size() == plan.draws.size(), "accepted insertions add no draw");
+        require(accepted.draws_before_insertion == std::vector<std::size_t>{0, draws_at_3, plan.draws.size()},
+                "accepted insertions keep their place");
+        require(failure([&] {
+                    (void)plan_polygon_frame(marked, state, target, [](std::uint32_t) {},
+                                             [](const PolygonGpuInsertion &i) { return i.before_command == 0; });
+                }) == "polygon GPU insertions are not planned on this backend",
+                "one refused insertion refuses the frame");
     }
 
     // NEW (Fase 4.5): the canvas of a frame in its target.

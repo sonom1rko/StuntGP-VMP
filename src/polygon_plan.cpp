@@ -303,16 +303,25 @@ PolygonCanvas plan_polygon_canvas(std::uint32_t width, std::uint32_t height, con
 
 PolygonFramePlan plan_polygon_frame(const CapturedPolygonFrame &frame, const PolygonDeviceState &initial,
                                     const PolygonFrameTarget &target,
-                                    const std::function<void(std::uint32_t)> &check_texture)
+                                    const std::function<void(std::uint32_t)> &check_texture,
+                                    const std::function<bool(const PolygonGpuInsertion &)> &accept_insertion)
 {
-    require(frame.gpu_insertions.empty(), "polygon GPU insertions are not planned on this backend");
+    for (const auto &insertion : frame.gpu_insertions)
+        require(accept_insertion && accept_insertion(insertion), "polygon GPU insertions are not planned on this backend");
     PolygonFramePlan result;
+    result.draws_before_insertion.reserve(frame.gpu_insertions.size());
     auto &state = result.final_state;
     state = initial;
     std::optional<PolygonStatePlan> plan_cache; // recomputed only after a command that changes a value
     std::size_t bytes = 0;
+    const auto note_insertions = [&](std::size_t command_index) {
+        while (result.draws_before_insertion.size() < frame.gpu_insertions.size() &&
+               frame.gpu_insertions[result.draws_before_insertion.size()].before_command <= command_index)
+            result.draws_before_insertion.push_back(result.draws.size());
+    };
     for (std::size_t command_index = 0; command_index < frame.commands.size(); ++command_index)
     {
+        note_insertions(command_index);
         const auto &command = frame.commands[command_index];
         if (const auto *render_command = std::get_if<CapturedRenderState>(&command))
         {
@@ -380,6 +389,7 @@ PolygonFramePlan plan_polygon_frame(const CapturedPolygonFrame &frame, const Pol
             result.draws.push_back(draw);
         }
     }
+    note_insertions(frame.commands.size());
     return result;
 }
 } // namespace sgn

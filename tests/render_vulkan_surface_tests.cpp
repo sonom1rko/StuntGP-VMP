@@ -51,6 +51,20 @@ PolygonDeviceState base()
     s.texture[0] = s.texture[1] = 0;
     return s;
 }
+// A triangle with a long slanted edge, which FXAA has something to do on.
+CapturedPolygonFrame slant(float x0, float x1, std::uint32_t diffuse)
+{
+    CapturedPolygonFrame frame;
+    CapturedPolygonDraw d;
+    d.type = 4;
+    d.fvf = 0x2c4;
+    d.flags = 0x1c;
+    d.viewport.full_width = d.viewport.full_height = 32;
+    d.vertices = {vertex(x0 - 0.5f, -0.5f, diffuse, 0.5f), vertex(x0 - 0.5f, 31.5f, diffuse, 0.5f),
+                  vertex(x1 - 0.5f, 31.5f, diffuse, 0.5f)};
+    frame.commands.emplace_back(std::move(d));
+    return frame;
+}
 // A rectangle of one colour in a frame projected for width x height.
 CapturedPolygonFrame rectangle(std::uint32_t width, std::uint32_t height, float x0, float y0, float x1, float y1,
                                std::uint32_t diffuse, float z = 0.5f)
@@ -524,6 +538,78 @@ int main()
             backend->end_gamma_frame(identity);
             require(rejected, "end_frame of a gamma frame");
             require(!backend->begin_gamma_frame(0, {0, size}), "an empty extent skips the frame");
+        }
+        // R28: a split frame. FXAA touches what was drawn before finish_world, the rest stays as it
+        // was drawn, and the frame goes on with its colour and depth.
+        for (const std::uint32_t samples : {1u, 4u})
+        {
+            const auto world_frame = slant(0, 14, white), hud_frame = slant(18, 32, white);
+            const auto world = plan(world_frame, size, size, state), hud = plan(hud_frame, size, size, state);
+            const auto split = [&](bool fxaa) {
+                backend->expect_world_end();
+                require(backend->begin_gamma_frame(0, {size, size}), "a split frame");
+                backend->draw(world, no_texture, {});
+                backend->finish_world(fxaa);
+                backend->draw(hud, no_texture, {});
+                backend->end_gamma_frame(identity);
+                return Pixels{backend->read_back(), backend->read_back_extent().width};
+            };
+            const auto named = " at " + std::to_string(samples) + " samples";
+            require(backend->apply_quality({samples, false, false}) == samples, "sample count");
+            const auto plain = screen.frame({world, hud}, identity);
+            const auto unfiltered = split(false);
+            require(plain.bytes == unfiltered.bytes, "a split without FXAA changes nothing" + named);
+            require(backend->apply_quality({samples, true, false}) == samples, "sample count");
+            const auto whole = screen.frame({world, hud}, identity);
+            const auto filtered = split(true);
+            int world_changed = 0, hud_changed = 0, hud_whole_changed = 0, away_from_whole = 0;
+            for (std::uint32_t y = 0; y < size; ++y)
+                for (std::uint32_t x = 0; x < size; ++x)
+                {
+                    const auto a = plain.at(x, y), b = filtered.at(x, y), c = whole.at(x, y);
+                    (x < 16 ? world_changed : hud_changed) += a != b;
+                    hud_whole_changed += x >= 16 && a != c;
+                    if (x < 16)
+                        for (int i = 0; i < 3; ++i)
+                            away_from_whole = std::max(away_from_whole, std::abs(b[std::size_t(i)] - c[std::size_t(i)]));
+                }
+            require(world_changed > 0, "FXAA reaches the 3D part" + named);
+            require(hud_whole_changed > 0, "FXAA of a whole frame reaches its right half" + named);
+            require(hud_changed == 0, "the 2D part is left alone: " + std::to_string(hud_changed) + named);
+            require(away_from_whole <= 2, "the 3D part as FXAA of the whole frame: " + std::to_string(away_from_whole) + named);
+            // Depth goes on: the 2D part tests against the 3D part, also behind a resolve.
+            auto depth = state;
+            depth.render[7] = 1;  // Z enable
+            depth.render[14] = 1; // Z write
+            depth.render[23] = 7; // GREATEREQUAL
+            backend->expect_world_end();
+            require(backend->begin_gamma_frame(0, {size, size}), "a split frame");
+            backend->draw(plan(rectangle(size, size, 0, 0, 32, 32, red, 0.5f), size, size, depth), no_texture, {});
+            backend->finish_world(true);
+            backend->draw(plan(rectangle(size, size, 0, 0, 16, 32, green, 0.25f), size, size, depth), no_texture, {});
+            backend->draw(plan(rectangle(size, size, 16, 0, 32, 32, blue, 0.75f), size, size, depth), no_texture, {});
+            backend->end_gamma_frame(identity);
+            const Pixels image{backend->read_back(), backend->read_back_extent().width};
+            expect(image, 8, 16, {255, 0, 0, 255}, "behind the 3D part" + named);
+            expect(image, 24, 16, {0, 0, 255, 255}, "before the 3D part" + named);
+            // The next frame is whole again, with its FXAA.
+            require(screen.frame({world, hud}, identity).bytes == whole.bytes, "the next frame is not split" + named);
+        }
+        require(backend->apply_quality({1, false, false}) == 1, "one sample");
+        // Without the announcement the depth of the 3D part is gone: refused.
+        {
+            require(backend->begin_gamma_frame(0, {size, size}), "a gamma frame");
+            bool rejected = false;
+            try
+            {
+                backend->finish_world(true);
+            }
+            catch (const RenderError &)
+            {
+                rejected = true;
+            }
+            backend->end_gamma_frame(identity);
+            require(rejected, "finish_world needs expect_world_end");
         }
         backend.reset();
         require(vulkan_validation_messages() == 0, "no validation warnings or errors");

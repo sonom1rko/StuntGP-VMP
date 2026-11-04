@@ -30,6 +30,7 @@
 #include "sgn_polygon_smooth_ps.h"
 #include "sgn_polygon_vs.h"
 #include "sgn_resolve_ps.h"
+#include "sgn_post_fxaa_ps.h"
 
 // NEW, porting macOS/Linux (Fase 4.2): see include/sgn/render/vulkan_backend.hpp.
 namespace sgn::render
@@ -276,13 +277,41 @@ void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageL
     dependency.pImageMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(cmd, &dependency);
 }
+void copy_image(VkCommandBuffer cmd, VkImage from, VkImage to, RenderExtent extent)
+{
+    VkImageCopy region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {extent.width, extent.height, 1};
+    vkCmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+}
+constexpr std::uint32_t post_tables = 6; // composite, reduce, two downs, two ups
+// What a pass does with its attachments beyond clearing colour and depth and dropping depth.
+struct PassAttachments
+{
+    bool load_color{}, load_depth{}, keep_depth{};
+};
+// Depth written by one rendering pass and used by the next.
+void depth_barrier(VkCommandBuffer cmd)
+{
+    constexpr VkPipelineStageFlags2 tests =
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    auto barrier = vk<VkMemoryBarrier2>(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2);
+    barrier.srcStageMask = barrier.dstStageMask = tests;
+    barrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask =
+        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    auto dependency = vk<VkDependencyInfo>(VK_STRUCTURE_TYPE_DEPENDENCY_INFO);
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dependency);
+}
 void begin_rendering(VkCommandBuffer cmd, VkImageView view, VkImageView depth_view, VkExtent2D extent, RenderColor clear,
-                     float clear_depth = 1.0f)
+                     float clear_depth = 1.0f, PassAttachments attachments = {})
 {
     auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
     color.imageView = view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.loadOp = attachments.load_color ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     color.clearValue.color = {{clear[0], clear[1], clear[2], clear[3]}};
     auto info = vk<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
@@ -293,8 +322,8 @@ void begin_rendering(VkCommandBuffer cmd, VkImageView view, VkImageView depth_vi
     auto depth = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
     depth.imageView = depth_view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // never read after the frame
+    depth.loadOp = attachments.load_depth ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp = attachments.keep_depth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     depth.clearValue.depthStencil = {clear_depth, 0};
     info.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &info);
@@ -1204,6 +1233,16 @@ class SurfaceStore
     VkPipelineLayout resolve_layout_{};
     VkPipeline resolve_{};
     std::array<VkDescriptorSet, Frames::count> resolve_sets_{};
+    // R28: the 3D part of a split frame, resolved or copied, and the passes that read it. A set is
+    // not updated once a frame has bound it, so the split has its own resolve set.
+    Image world_;
+    std::array<VkDescriptorSet, Frames::count> world_resolve_sets_{};
+    VkDescriptorSetLayout post_set_layout_{};
+    VkPipelineLayout post_layout_{};
+    std::array<std::array<VkDescriptorSet, post_tables>, Frames::count> post_sets_{};
+    VkShaderModule composite_fxaa_ps_{};
+    std::map<std::uint32_t, VkPipeline> composite_fxaa_; // by sample count
+    bool world_expected_{}, world_finished_{};
     RenderQuality quality_{};
     std::array<GammaSlot, Frames::count> slots_;
 
@@ -1242,7 +1281,8 @@ class SurfaceStore
         check(vkCreateShaderModule(c_->device, &info, nullptr, &out), "vkCreateShaderModule (gamma)");
         return out;
     }
-    VkPipeline create_pipeline(VkShaderModule pixel, VkPipelineLayout layout)
+    VkPipeline create_pipeline(VkShaderModule pixel, VkPipelineLayout layout, const char *entry = "ps",
+                               std::uint32_t samples = 1)
     {
         VkPipelineShaderStageCreateInfo stages[2]{
             vk<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO),
@@ -1252,7 +1292,7 @@ class SurfaceStore
         stages[0].pName = "vs";
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = pixel;
-        stages[1].pName = "ps";
+        stages[1].pName = entry;
         auto input = vk<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
         auto assembly =
             vk<VkPipelineInputAssemblyStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
@@ -1266,7 +1306,7 @@ class SurfaceStore
         raster.lineWidth = 1.0f;
         auto multisample =
             vk<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
-        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        multisample.rasterizationSamples = VkSampleCountFlagBits(samples);
         VkPipelineColorBlendAttachmentState blend{};
         blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                                VK_COLOR_COMPONENT_A_BIT;
@@ -1340,11 +1380,24 @@ class SurfaceStore
         layout.pPushConstantRanges = &count;
         check(vkCreatePipelineLayout(c.device, &layout, nullptr, &resolve_layout_), "vkCreatePipelineLayout (resolve)");
         resolve_ = create_pipeline(resolve_ps_, resolve_layout_);
-        const VkDescriptorPoolSize sizes[3]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * Frames::count},
+        composite_fxaa_ps_ = module(sgn_post_fxaa_ps, sizeof(sgn_post_fxaa_ps));
+        const VkDescriptorSetLayoutBinding post_bindings[3]{
+            {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+        set_info.bindingCount = 3;
+        set_info.pBindings = post_bindings;
+        check(vkCreateDescriptorSetLayout(c.device, &set_info, nullptr, &post_set_layout_),
+              "vkCreateDescriptorSetLayout (post)");
+        const VkPushConstantRange constants{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32}; // PassConstants
+        layout.pSetLayouts = &post_set_layout_;
+        layout.pPushConstantRanges = &constants;
+        check(vkCreatePipelineLayout(c.device, &layout, nullptr, &post_layout_), "vkCreatePipelineLayout (post)");
+        const VkDescriptorPoolSize sizes[3]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, (3 + 2 * post_tables) * Frames::count},
                                             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Frames::count},
-                                            {VK_DESCRIPTOR_TYPE_SAMPLER, Frames::count}};
+                                            {VK_DESCRIPTOR_TYPE_SAMPLER, (1 + post_tables) * Frames::count}};
         auto pool = vk<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-        pool.maxSets = 2 * Frames::count;
+        pool.maxSets = (3 + post_tables) * Frames::count;
         pool.poolSizeCount = 3;
         pool.pPoolSizes = sizes;
         check(vkCreateDescriptorPool(c.device, &pool, nullptr, &pool_), "vkCreateDescriptorPool (gamma)");
@@ -1366,14 +1419,20 @@ class SurfaceStore
             alloc.pSetLayouts = &set_layout_;
             check(vkAllocateDescriptorSets(c.device, &alloc, &slot.set), "vkAllocateDescriptorSets (gamma)");
         }
-        for (auto &set : resolve_sets_)
-        {
+        const auto allocate = [&](VkDescriptorSetLayout set_layout, VkDescriptorSet &set) {
             auto alloc = vk<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
             alloc.descriptorPool = pool_;
             alloc.descriptorSetCount = 1;
-            alloc.pSetLayouts = &resolve_set_layout_;
+            alloc.pSetLayouts = &set_layout;
             check(vkAllocateDescriptorSets(c.device, &alloc, &set), "vkAllocateDescriptorSets (resolve)");
-        }
+        };
+        for (auto &set : resolve_sets_)
+            allocate(resolve_set_layout_, set);
+        for (auto &set : world_resolve_sets_)
+            allocate(resolve_set_layout_, set);
+        for (auto &sets : post_sets_)
+            for (auto &set : sets)
+                allocate(post_set_layout_, set);
     }
     // The highest sample count at or below `requested` that colour, depth and sampling all have.
     std::uint32_t supported_samples(std::uint32_t requested) const noexcept
@@ -1404,6 +1463,12 @@ class SurfaceStore
         surfaces_.clear();
         release(scene_);
         release(scene_samples_);
+        release(world_);
+        for (auto &[samples, pipeline] : composite_fxaa_)
+            vkDestroyPipeline(c_->device, pipeline, nullptr);
+        vkDestroyPipelineLayout(c_->device, post_layout_, nullptr);
+        vkDestroyDescriptorSetLayout(c_->device, post_set_layout_, nullptr);
+        vkDestroyShaderModule(c_->device, composite_fxaa_ps_, nullptr);
         for (auto &slot : slots_)
             if (slot.buffer)
                 vmaDestroyBuffer(allocator_, slot.buffer, slot.allocation);
@@ -1450,7 +1515,15 @@ class SurfaceStore
     // a recording.
     VkImageView scene_view(RenderExtent extent)
     {
-        constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        constexpr VkImageUsageFlags usage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (world_expected_ && world_.extent != extent)
+        {
+            vkDeviceWaitIdle(c_->device);
+            release(world_);
+            world_ = make_image(extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        }
         if (scene_.extent != extent)
         {
             vkDeviceWaitIdle(c_->device);
@@ -1475,57 +1548,142 @@ class SurfaceStore
                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     }
+    bool keep_depth() const noexcept
+    {
+        return world_expected_;
+    }
+    void expect_world() noexcept
+    {
+        world_expected_ = true;
+    }
+    VkImageView drawn_view() const noexcept
+    {
+        return quality_.samples > 1 ? scene_samples_.view : scene_.view;
+    }
+    // One full-screen triangle into `target`, whose pixels it all writes.
+    void fullscreen(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent, VkPipeline pipeline,
+                    VkPipelineLayout layout, VkDescriptorSet set, const void *constants, std::uint32_t bytes)
+    {
+        // D3D's clip orientation, as the polygon pass.
+        const VkViewport viewport{0.0f, float(extent.height), float(extent.width), -float(extent.height), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, extent};
+        auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+        color.imageView = target;
+        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        auto info = vk<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
+        info.renderArea = {{0, 0}, extent};
+        info.layerCount = 1;
+        info.colorAttachmentCount = 1;
+        info.pColorAttachments = &color;
+        vkCmdBeginRendering(cmd, &info);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, bytes, constants);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+    }
+    // R27: every pixel of the MSAA image, averaged in linear light, into `target`.
+    void resolve_samples(VkCommandBuffer cmd, VkDescriptorSet set, const Image &target)
+    {
+        transition(cmd, scene_samples_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        transition(cmd, target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        const VkDescriptorImageInfo samples_image{VK_NULL_HANDLE, scene_samples_.view,
+                                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        auto write = vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+        write.dstSet = set;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        write.pImageInfo = &samples_image;
+        vkUpdateDescriptorSets(c_->device, 1, &write, 0, nullptr);
+        const std::array<std::uint32_t, 8> count{quality_.samples};
+        fullscreen(cmd, target.view, {target.extent.width, target.extent.height}, resolve_, resolve_layout_, set,
+                   count.data(), 32);
+    }
+    // A table of the post passes: t0, t1 and the bilinear sampler.
+    VkDescriptorSet post_set(std::uint32_t slot, std::uint32_t table, VkImageView image, VkImageView extra)
+    {
+        const VkDescriptorImageInfo views[2]{{VK_NULL_HANDLE, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                             {VK_NULL_HANDLE, extra, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        const VkDescriptorImageInfo clamp{bilinear_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        VkWriteDescriptorSet writes[3]{vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
+                                       vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
+                                       vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)};
+        const auto set = post_sets_[slot][table];
+        for (std::uint32_t binding = 0; binding < 3; ++binding)
+        {
+            writes[binding].dstSet = set;
+            writes[binding].dstBinding = binding;
+            writes[binding].descriptorCount = 1;
+            writes[binding].descriptorType = binding < 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
+            writes[binding].pImageInfo = binding < 2 ? &views[binding] : &clamp;
+        }
+        vkUpdateDescriptorSets(c_->device, 3, writes, 0, nullptr);
+        return set;
+    }
+    // R28: ends the 3D part. FXAA reads it from world_ and writes every sample of the drawn image; the
+    // caller goes on drawing in that image, which is left as a colour attachment.
+    void finish_world(VkCommandBuffer cmd, std::uint32_t slot, bool fxaa)
+    {
+        vkCmdEndRendering(cmd);
+        world_finished_ = true;
+        if (!fxaa)
+            return;
+        const auto &drawn = quality_.samples > 1 ? scene_samples_ : scene_;
+        const VkExtent2D extent{scene_.extent.width, scene_.extent.height};
+        if (quality_.samples > 1)
+        {
+            resolve_samples(cmd, world_resolve_sets_[slot], world_);
+            transition(cmd, world_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        }
+        else
+        {
+            transition(cmd, scene_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            transition(cmd, world_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            copy_image(cmd, scene_.image, world_.image, scene_.extent);
+            transition(cmd, world_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        }
+        // The read above is done: the composite replaces every pixel of the drawn image.
+        transition(cmd, drawn.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT, 0,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        auto &pipeline = composite_fxaa_[quality_.samples];
+        if (!pipeline)
+            pipeline = create_pipeline(composite_fxaa_ps_, post_layout_, "composite", quality_.samples);
+        const float rcp_x = 1.0f / float(extent.width), rcp_y = 1.0f / float(extent.height);
+        const std::array<float, 8> constants{rcp_x, rcp_y, rcp_x, rcp_y, rcp_x, rcp_y, 0.0f, 0.0f};
+        fullscreen(cmd, drawn.view, extent, pipeline, post_layout_, post_set(slot, 0, world_.view, world_.view),
+                   constants.data(), 32);
+        transition(cmd, drawn.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    }
     // Ends the scene's rendering and writes it through the ramp into `destination` (colour
     // attachment layout). The slot's fence has been waited for: its ramp and set are free.
     void end_scene(VkCommandBuffer cmd, std::uint32_t slot, VkImageView destination, const SdrGammaRamp &ramp)
     {
         vkCmdEndRendering(cmd);
         const VkExtent2D extent{scene_.extent.width, scene_.extent.height};
-        // D3D's clip orientation, as the polygon pass.
-        const VkViewport viewport{0.0f, float(extent.height), float(extent.width), -float(extent.height), 0.0f, 1.0f};
-        const VkRect2D scissor{{0, 0}, extent};
-        const auto fullscreen = [&](VkImageView target, VkPipeline pipeline, VkPipelineLayout layout, VkDescriptorSet set,
-                                    const void *constants, std::uint32_t bytes) {
-            auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
-            color.imageView = target;
-            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // every pixel is written
-            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            auto info = vk<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
-            info.renderArea = {{0, 0}, extent};
-            info.layerCount = 1;
-            info.colorAttachmentCount = 1;
-            info.pColorAttachments = &color;
-            vkCmdBeginRendering(cmd, &info);
-            vkCmdSetViewport(cmd, 0, 1, &viewport);
-            vkCmdSetScissor(cmd, 0, 1, &scissor);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, bytes, constants);
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            vkCmdEndRendering(cmd);
-        };
         if (quality_.samples > 1)
-        {
-            // R27: every pixel of the MSAA image, averaged in linear light, into the scene image.
-            transition(cmd, scene_samples_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-            transition(cmd, scene_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-            const VkDescriptorImageInfo samples_image{VK_NULL_HANDLE, scene_samples_.view,
-                                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            auto write = vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
-            write.dstSet = resolve_sets_[slot];
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            write.pImageInfo = &samples_image;
-            vkUpdateDescriptorSets(c_->device, 1, &write, 0, nullptr);
-            const std::array<std::uint32_t, 8> count{quality_.samples};
-            fullscreen(scene_.view, resolve_, resolve_layout_, resolve_sets_[slot], count.data(), 32);
-        }
+            resolve_samples(cmd, resolve_sets_[slot], scene_);
         transition(cmd, scene_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -1561,8 +1719,10 @@ class SurfaceStore
         if (quality_.smooth_gradients)
             for (unsigned channel = 0; channel < 3; ++channel)
                 frame[4 + channel] = float(std::clamp<unsigned>(ramp[channel * 256 + 255], 65025u, 65535u));
-        fullscreen(destination, gamma_[(quality_.fxaa ? 1u : 0u) + (quality_.smooth_gradients ? 2u : 0u)], layout_,
+        const bool fxaa = quality_.fxaa && !world_finished_;
+        fullscreen(cmd, destination, extent, gamma_[(fxaa ? 1u : 0u) + (quality_.smooth_gradients ? 2u : 0u)], layout_,
                    gamma.set, frame.data(), 32);
+        world_expected_ = world_finished_ = false;
     }
 };
 // A destination's way into and out of a frame: the copy to the screen may still read the surface.
@@ -1577,13 +1737,6 @@ void attachment_to_copy_source(VkCommandBuffer cmd, VkImage image)
     transition(cmd, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-}
-void copy_image(VkCommandBuffer cmd, VkImage from, VkImage to, RenderExtent extent)
-{
-    VkImageCopy region{};
-    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.extent = {extent.width, extent.height, 1};
-    vkCmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 }
 
 class OffscreenBackend final : public IOffscreenRenderBackend
@@ -1764,10 +1917,25 @@ class OffscreenBackend final : public IOffscreenRenderBackend
         surface_to_attachment(cmd, destination ? surfaces_.surface(destination).image : image_);
         surfaces_.begin_scene(cmd);
         renderer_.begin_frame(cmd, 0);
-        begin_rendering(cmd, scene, depth, extent, {0, 0, 0, 1}, 0.0f);
+        begin_rendering(cmd, scene, depth, extent, {0, 0, 0, 1}, 0.0f, {.keep_depth = surfaces_.keep_depth()});
         recording_ = gamma_ = true;
         destination_ = destination;
         return true;
+    }
+    void expect_world_end() override
+    {
+        surfaces_.expect_world();
+    }
+    void finish_world(bool fxaa) override
+    {
+        if (!recording_ || !gamma_ || !surfaces_.keep_depth())
+            throw VulkanError("finish_world without an announced gamma frame");
+        auto cmd = frames_.commands[0];
+        surfaces_.finish_world(cmd, 0, fxaa);
+        depth_barrier(cmd);
+        const VkExtent2D extent{extent_.width, extent_.height};
+        begin_rendering(cmd, surfaces_.drawn_view(), renderer_.depth_view(extent, surfaces_.samples()), extent, {}, 0.0f,
+                        {.load_color = true, .load_depth = true});
     }
     void end_gamma_frame(const SdrGammaRamp &ramp) override
     {
@@ -2193,10 +2361,24 @@ class WindowBackend final : public IRenderBackend
                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         surfaces_.begin_scene(cmd);
         renderer_.begin_frame(cmd, frame_);
-        begin_rendering(cmd, scene, depth, frame_extent_, {0, 0, 0, 1}, 0.0f);
+        begin_rendering(cmd, scene, depth, frame_extent_, {0, 0, 0, 1}, 0.0f, {.keep_depth = surfaces_.keep_depth()});
         recording_ = gamma_ = true;
         destination_ = destination;
         return true;
+    }
+    void expect_world_end() override
+    {
+        surfaces_.expect_world();
+    }
+    void finish_world(bool fxaa) override
+    {
+        if (!recording_ || !gamma_ || !surfaces_.keep_depth())
+            throw VulkanError("finish_world without an announced gamma frame");
+        auto cmd = frames_.commands[frame_];
+        surfaces_.finish_world(cmd, frame_, fxaa);
+        depth_barrier(cmd);
+        begin_rendering(cmd, surfaces_.drawn_view(), renderer_.depth_view(frame_extent_, surfaces_.samples()),
+                        frame_extent_, {}, 0.0f, {.load_color = true, .load_depth = true});
     }
     void end_gamma_frame(const SdrGammaRamp &ramp) override
     {

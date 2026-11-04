@@ -171,6 +171,12 @@ foreach(variant gamma gamma_fxaa gamma_dither gamma_fxaa_dither)
   sgn_shader_stage(${variant} ps frag sgn_${variant}_ps --shift-UBO-binding 1 --shift-sampler-binding 2)
 endforeach()
 sgn_shader_stage(resolve ps frag sgn_resolve_ps)
+foreach(entry reduce4 down up)
+  sgn_shader_stage(post ${entry} frag sgn_post_${entry}_ps --shift-sampler-binding 2)
+endforeach()
+foreach(variant post_fxaa post_bloom post_fxaa_bloom)
+  sgn_shader_stage(${variant} composite frag sgn_${variant}_ps --shift-sampler-binding 2)
+endforeach()
 add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_headers})
 add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
 target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan
@@ -197,7 +203,7 @@ endif()
 # Fase 4.5: the Renderer of the source menu and the race on the backend, with the capture-side
 # libraries it validates submissions with (on Windows they belong to the runtime block).
 include(cmake/host_graphics.cmake)
-add_library(sgn_renderer_portable STATIC src/renderer_portable.cpp src/render/backend_select.cpp src/polygon_submission.cpp
+add_library(sgn_renderer_portable STATIC src/renderer_portable.cpp src/host_frame_phase.cpp src/render/backend_select.cpp src/polygon_submission.cpp
   src/polygon_device_context.cpp src/host_texture_upscale_d3d12.cpp)
 target_link_libraries(sgn_renderer_portable PUBLIC sgn_render_vulkan polygon_command_capture retail_device_setup
   host_graphics host_wide_layout host_texture_upscale)

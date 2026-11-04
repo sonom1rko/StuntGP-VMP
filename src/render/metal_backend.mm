@@ -23,6 +23,7 @@
 #include "sgn_polygon_smooth_ps_msl.h"
 #include "sgn_polygon_vs_msl.h"
 #include "sgn_resolve_ps_msl.h"
+#include "sgn_post_fxaa_ps_msl.h"
 
 // NEW, porting macOS/Linux (Fase 4.7): see include/sgn/render/metal_backend.hpp.
 namespace sgn::render
@@ -95,6 +96,11 @@ class MetalBackend final : public IOffscreenRenderBackend
     id<MTLFunction> polygon_vs_, gamma_vs_;
     std::array<id<MTLFunction>, 4> polygon_ps_, gamma_ps_; // as vulkan_backend.cpp
     id<MTLRenderPipelineState> resolve_;
+    // R28: the 3D part of a split frame, and the pass that puts it back through FXAA.
+    id<MTLFunction> composite_fxaa_ps_;
+    std::map<std::uint32_t, id<MTLRenderPipelineState>> composite_fxaa_; // by sample count
+    id<MTLTexture> world_;
+    bool world_expected_{}, world_finished_{};
     std::array<id<MTLRenderPipelineState>, 4> gamma_;
     id<MTLSamplerState> bilinear_;
     std::map<PipelineId, id<MTLRenderPipelineState>> pipelines_;
@@ -121,11 +127,12 @@ class MetalBackend final : public IOffscreenRenderBackend
     bool recording_{}, gamma_frame_{}, vsync_{true};
     std::vector<std::uint8_t> pixels_;
 
-    id<MTLRenderPipelineState> make_fullscreen(id<MTLFunction> pixel, MTLPixelFormat format)
+    id<MTLRenderPipelineState> make_fullscreen(id<MTLFunction> pixel, MTLPixelFormat format, std::uint32_t samples = 1)
     {
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = gamma_vs_;
         d.fragmentFunction = pixel;
+        d.rasterSampleCount = samples;
         d.colorAttachments[0].pixelFormat = format;
         NSError *error = nil;
         id<MTLRenderPipelineState> state = [device_ newRenderPipelineStateWithDescriptor:d error:&error];
@@ -261,7 +268,8 @@ class MetalBackend final : public IOffscreenRenderBackend
         slot_ = (slot_ + 1) % frames_in_flight;
     }
     id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, MTLLoadAction load, RenderColor clear, id<MTLTexture> depth,
-                                     double clear_depth)
+                                     double clear_depth, MTLLoadAction depth_load = MTLLoadActionClear,
+                                     MTLStoreAction depth_store = MTLStoreActionDontCare)
     {
         MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
         d.colorAttachments[0].texture = color;
@@ -271,8 +279,8 @@ class MetalBackend final : public IOffscreenRenderBackend
         if (depth)
         {
             d.depthAttachment.texture = depth;
-            d.depthAttachment.loadAction = MTLLoadActionClear;
-            d.depthAttachment.storeAction = MTLStoreActionDontCare; // never read after the frame
+            d.depthAttachment.loadAction = depth_load;
+            d.depthAttachment.storeAction = depth_store;
             d.depthAttachment.clearDepth = clear_depth;
         }
         return [command_ renderCommandEncoderWithDescriptor:d];
@@ -314,6 +322,15 @@ class MetalBackend final : public IOffscreenRenderBackend
         [e setRenderPipelineState:state];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [e endEncoding];
+    }
+    // R27: every pixel of the MSAA image, averaged in linear light, into `target`.
+    void resolve_into(id<MTLTexture> target)
+    {
+        id<MTLRenderCommandEncoder> e = pass(target, MTLLoadActionDontCare, {}, nil, 0);
+        const std::array<std::uint32_t, 8> count{quality_.samples};
+        [e setFragmentBytes:count.data() length:32 atIndex:0];
+        [e setFragmentTexture:scene_samples_ atIndex:0];
+        fullscreen(e, resolve_);
     }
     void draw_plan(const PolygonFramePlan &plan, const PolygonCanvas &canvas,
                    const std::function<RenderTexture(std::uint32_t)> &texture, const PolygonRasterQuality &quality)
@@ -413,6 +430,7 @@ class MetalBackend final : public IOffscreenRenderBackend
         for (std::size_t i = 0; i < gamma_.size(); ++i)
             gamma_[i] = make_fullscreen(gamma_ps_[i], color_format_);
         resolve_ = make_fullscreen(function_of(device_, sgn_resolve_ps_msl, "ps"), color_format_);
+        composite_fxaa_ps_ = function_of(device_, sgn_post_fxaa_ps_msl, "composite");
         MTLSamplerDescriptor *clamp = [MTLSamplerDescriptor new];
         clamp.magFilter = clamp.minFilter = MTLSamplerMinMagFilterLinear;
         clamp.sAddressMode = clamp.tAddressMode = MTLSamplerAddressModeClampToEdge;
@@ -635,10 +653,55 @@ class MetalBackend final : public IOffscreenRenderBackend
             begin_command();
             frame_extent_ = target;
             frame_samples_ = quality_.samples;
-            encoder_ = pass(quality_.samples > 1 ? scene_samples_ : scene_, MTLLoadActionClear, {0, 0, 0, 1}, depth_, 0.0);
+            encoder_ = pass(quality_.samples > 1 ? scene_samples_ : scene_, MTLLoadActionClear, {0, 0, 0, 1}, depth_, 0.0,
+                            MTLLoadActionClear, world_expected_ ? MTLStoreActionStore : MTLStoreActionDontCare);
             recording_ = gamma_frame_ = true;
             destination_ = destination;
             return true;
+        }
+    }
+    void expect_world_end() override
+    {
+        world_expected_ = true;
+    }
+    // R28: FXAA reads the 3D part from world_ and writes every sample of the drawn image, and the
+    // frame goes on there with its depth.
+    void finish_world(bool fxaa) override
+    {
+        @autoreleasepool
+        {
+            if (!recording_ || !gamma_frame_ || !world_expected_)
+                throw RenderError("finish_world without an announced gamma frame");
+            [encoder_ endEncoding];
+            encoder_ = nil;
+            world_finished_ = true;
+            id<MTLTexture> drawn = quality_.samples > 1 ? scene_samples_ : scene_;
+            if (fxaa)
+            {
+                if (!world_ || world_.width != frame_extent_.width || world_.height != frame_extent_.height)
+                    world_ = make_target(frame_extent_, color_format_, 1,
+                                         MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, MTLStorageModePrivate);
+                if (quality_.samples > 1)
+                    resolve_into(world_);
+                else
+                {
+                    id<MTLBlitCommandEncoder> blit = [command_ blitCommandEncoder];
+                    [blit copyFromTexture:scene_ toTexture:world_];
+                    [blit endEncoding];
+                }
+                auto &state = composite_fxaa_[quality_.samples];
+                if (!state)
+                    state = make_fullscreen(composite_fxaa_ps_, color_format_, quality_.samples);
+                const float rcp_x = 1.0f / float(frame_extent_.width), rcp_y = 1.0f / float(frame_extent_.height);
+                const std::array<float, 8> constants{rcp_x, rcp_y, rcp_x, rcp_y, rcp_x, rcp_y, 0.0f, 0.0f};
+                id<MTLRenderCommandEncoder> e = pass(drawn, MTLLoadActionDontCare, {}, nil, 0);
+                [e setFragmentBytes:constants.data() length:32 atIndex:0];
+                [e setFragmentTexture:world_ atIndex:0];
+                [e setFragmentTexture:world_ atIndex:1];
+                [e setFragmentSamplerState:bilinear_ atIndex:2];
+                fullscreen(e, state);
+            }
+            encoder_ = pass(drawn, MTLLoadActionLoad, {}, depth_, 0.0, MTLLoadActionLoad);
         }
     }
     void end_gamma_frame(const SdrGammaRamp &ramp) override
@@ -651,14 +714,7 @@ class MetalBackend final : public IOffscreenRenderBackend
             [encoder_ endEncoding];
             encoder_ = nil;
             if (quality_.samples > 1)
-            {
-                // R27: every pixel of the MSAA image, averaged in linear light, into the scene image.
-                id<MTLRenderCommandEncoder> e = pass(scene_, MTLLoadActionDontCare, {}, nil, 0);
-                const std::array<std::uint32_t, 8> count{quality_.samples};
-                [e setFragmentBytes:count.data() length:32 atIndex:0];
-                [e setFragmentTexture:scene_samples_ atIndex:0];
-                fullscreen(e, resolve_);
-            }
+                resolve_into(scene_);
             id<MTLTexture> out = destination_ ? surface(destination_).texture : window_ ? drawable_.texture : target_;
             id<MTLRenderCommandEncoder> e = pass(out, MTLLoadActionDontCare, {}, nil, 0);
             std::array<std::uint32_t, 768> words;
@@ -674,7 +730,9 @@ class MetalBackend final : public IOffscreenRenderBackend
             [e setFragmentBytes:words.data() length:sizeof(words) atIndex:1];
             [e setFragmentTexture:scene_ atIndex:0];
             [e setFragmentSamplerState:bilinear_ atIndex:2];
-            fullscreen(e, gamma_[(quality_.fxaa ? 1u : 0u) + (quality_.smooth_gradients ? 2u : 0u)]);
+            const bool fxaa = quality_.fxaa && !world_finished_;
+            fullscreen(e, gamma_[(fxaa ? 1u : 0u) + (quality_.smooth_gradients ? 2u : 0u)]);
+            world_expected_ = world_finished_ = false;
             if (destination_)
                 finish_command();
             else

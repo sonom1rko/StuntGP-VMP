@@ -8,7 +8,6 @@ add_executable(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.c
   src/font_material_d3d12.cpp
   src/gpu_world_submission.cpp
   src/gpu_world_unavailable.cpp
-  src/host_frame_phase.cpp
   src/host_graphics_menu_model.cpp
   src/host_graphics_page.cpp
   src/host_graphics_settings.cpp

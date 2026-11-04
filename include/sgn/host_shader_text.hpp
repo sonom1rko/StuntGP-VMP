@@ -3,11 +3,133 @@
 #include <string>
 
 // NEW, porting macOS/Linux (Fase 4.7): the HLSL of the polygon, gamma and resolve passes and of their
-// variants, moved without change out of polygon_d3d12.cpp, sdr_gamma_d3d12.cpp and renderer.cpp. One
+// variants, moved without change out of polygon_d3d12.cpp, sdr_gamma_d3d12.cpp, renderer.cpp and
+// host_post_process_d3d12.cpp. One
 // source for every backend: D3D12 compiles these strings at run time, Vulkan and Metal at build time
 // through tools/porting/shader_text.cpp. The comments of each variant stayed with its text.
 namespace sgn::host_shader_text
 {
+// R28 HUD split and bloom, from host_post_process_d3d12.cpp, which describes the passes.
+inline constexpr char post_process[] = R"(
+Texture2D<float4> image : register(t0);
+Texture2D<float4> extra : register(t1);
+SamplerState bilinear : register(s0);
+cbuffer Constants : register(b0) { float2 rcp_target; float2 rcp_image; float2 rcp_extra; float strength; float unused; };
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 p=float2((id<<1)&2,id&2);
+    return float4(p*float2(2,-2)+float2(-1,1),0,1);
+}
+float3 at(Texture2D<float4> t,float2 uv) { return t.SampleLevel(bilinear,uv,0).rgb; }
+float3 tent(Texture2D<float4> t,float2 uv,float2 h) {
+    float3 sum=at(t,uv+float2(-2.0*h.x,0))+at(t,uv+float2(2.0*h.x,0))+at(t,uv+float2(0,-2.0*h.y))+at(t,uv+float2(0,2.0*h.y));
+    sum+=(at(t,uv+float2(-h.x,-h.y))+at(t,uv+float2(h.x,-h.y))+at(t,uv+float2(-h.x,h.y))+at(t,uv+float2(h.x,h.y)))*2.0;
+    return sum*(1.0/12.0);
+}
+float4 reduce4(float4 position : SV_Position) : SV_Target {
+    float2 corner=floor(position.xy)*4.0;
+    float3 sum=at(image,(corner+float2(1,1))*rcp_image)+at(image,(corner+float2(3,1))*rcp_image)
+              +at(image,(corner+float2(1,3))*rcp_image)+at(image,(corner+float2(3,3))*rcp_image);
+    return float4(sum*0.25,1);
+}
+float4 down(float4 position : SV_Position) : SV_Target {
+    float2 uv=position.xy*rcp_target;
+    float2 o=rcp_image;
+    float3 sum=at(image,uv)*4.0+at(image,uv-o)+at(image,uv+o)+at(image,uv+float2(o.x,-o.y))+at(image,uv+float2(-o.x,o.y));
+    return float4(sum*0.125,1);
+}
+float4 up(float4 position : SV_Position) : SV_Target {
+    float2 uv=position.xy*rcp_target;
+    return float4(tent(image,uv,rcp_image*0.5)+extra.Load(int3(int2(position.xy),0)).rgb,1);
+}
+#if FXAA
+float luma(float3 rgb) { return dot(rgb,float3(0.299,0.587,0.114)); }
+float luma_at(float2 p) { return luma(image.SampleLevel(bilinear,p,0).rgb); }
+static const float steps[8]={1.0,1.5,2.0,2.0,2.0,2.0,4.0,8.0};
+float3 fxaa(float2 posM,float3 rgbM) {
+    float lumaM=luma(rgbM);
+    float lumaS=luma(image.SampleLevel(bilinear,posM,0,int2( 0, 1)).rgb);
+    float lumaE=luma(image.SampleLevel(bilinear,posM,0,int2( 1, 0)).rgb);
+    float lumaN=luma(image.SampleLevel(bilinear,posM,0,int2( 0,-1)).rgb);
+    float lumaW=luma(image.SampleLevel(bilinear,posM,0,int2(-1, 0)).rgb);
+    float rangeMax=max(max(lumaN,lumaW),max(lumaE,max(lumaS,lumaM)));
+    float rangeMin=min(min(lumaN,lumaW),min(lumaE,min(lumaS,lumaM)));
+    float range=rangeMax-rangeMin;
+    if(range<max(0.0833,rangeMax*0.166)) return rgbM;
+    float lumaNW=luma(image.SampleLevel(bilinear,posM,0,int2(-1,-1)).rgb);
+    float lumaSE=luma(image.SampleLevel(bilinear,posM,0,int2( 1, 1)).rgb);
+    float lumaNE=luma(image.SampleLevel(bilinear,posM,0,int2( 1,-1)).rgb);
+    float lumaSW=luma(image.SampleLevel(bilinear,posM,0,int2(-1, 1)).rgb);
+    float lumaNS=lumaN+lumaS;
+    float lumaWE=lumaW+lumaE;
+    float lumaNESE=lumaNE+lumaSE;
+    float lumaNWNE=lumaNW+lumaNE;
+    float lumaNWSW=lumaNW+lumaSW;
+    float lumaSWSE=lumaSW+lumaSE;
+    float edgeHorz=abs(-2.0*lumaW+lumaNWSW)+abs(-2.0*lumaM+lumaNS)*2.0+abs(-2.0*lumaE+lumaNESE);
+    float edgeVert=abs(-2.0*lumaS+lumaSWSE)+abs(-2.0*lumaM+lumaWE)*2.0+abs(-2.0*lumaN+lumaNWNE);
+    bool horzSpan=edgeHorz>=edgeVert;
+    float subpixA=(lumaNS+lumaWE)*2.0+lumaNWSW+lumaNESE;
+    if(!horzSpan) { lumaN=lumaW; lumaS=lumaE; }
+    float lengthSign=horzSpan?rcp_target.y:rcp_target.x;
+    float subpixB=subpixA*(1.0/12.0)-lumaM;
+    float gradientN=lumaN-lumaM;
+    float gradientS=lumaS-lumaM;
+    float lumaNN=lumaN+lumaM;
+    float lumaSS=lumaS+lumaM;
+    bool pairN=abs(gradientN)>=abs(gradientS);
+    float gradient=max(abs(gradientN),abs(gradientS));
+    if(pairN) lengthSign=-lengthSign;
+    float subpixC=saturate(abs(subpixB)/range);
+    float2 posB=posM;
+    float2 offNP=horzSpan?float2(rcp_target.x,0.0):float2(0.0,rcp_target.y);
+    if(horzSpan) posB.y+=lengthSign*0.5; else posB.x+=lengthSign*0.5;
+    if(!pairN) lumaNN=lumaSS;
+    float gradientScaled=gradient*0.25;
+    float lumaMM=lumaM-lumaNN*0.5;
+    bool lumaMLTZero=lumaMM<0.0;
+    float2 posN=posB-offNP*steps[0];
+    float2 posP=posB+offNP*steps[0];
+    float lumaEndN=luma_at(posN)-lumaNN*0.5;
+    float lumaEndP=luma_at(posP)-lumaNN*0.5;
+    bool doneN=abs(lumaEndN)>=gradientScaled;
+    bool doneP=abs(lumaEndP)>=gradientScaled;
+    if(!doneN) posN-=offNP*steps[1];
+    if(!doneP) posP+=offNP*steps[1];
+    [unroll] for(uint i=2;i<8;++i) {
+        if(!doneN) { lumaEndN=luma_at(posN)-lumaNN*0.5; doneN=abs(lumaEndN)>=gradientScaled; }
+        if(!doneP) { lumaEndP=luma_at(posP)-lumaNN*0.5; doneP=abs(lumaEndP)>=gradientScaled; }
+        if(!doneN) posN-=offNP*steps[i];
+        if(!doneP) posP+=offNP*steps[i];
+    }
+    float dstN=horzSpan?posM.x-posN.x:posM.y-posN.y;
+    float dstP=horzSpan?posP.x-posM.x:posP.y-posM.y;
+    bool goodSpanN=(lumaEndN<0.0)!=lumaMLTZero;
+    bool goodSpanP=(lumaEndP<0.0)!=lumaMLTZero;
+    float spanLength=dstP+dstN;
+    bool directionN=dstN<dstP;
+    float dst=min(dstN,dstP);
+    bool goodSpan=directionN?goodSpanN:goodSpanP;
+    float subpixF=(-2.0*subpixC+3.0)*subpixC*subpixC;
+    float pixelOffset=0.5-dst/spanLength;
+    float pixelOffsetSubpix=max(goodSpan?pixelOffset:0.0,subpixF*subpixF*0.75);
+    float2 pos=posM;
+    if(horzSpan) pos.y+=pixelOffsetSubpix*lengthSign; else pos.x+=pixelOffsetSubpix*lengthSign;
+    return image.SampleLevel(bilinear,pos,0).rgb;
+}
+#endif
+float4 composite(float4 position : SV_Position) : SV_Target {
+#if FXAA
+    float4 pixel=image.Load(int3(int2(position.xy),0));
+    float3 rgb=fxaa(position.xy*rcp_target,pixel.rgb);
+#if BLOOM
+    rgb+=strength*tent(extra,position.xy*rcp_target,rcp_extra*0.5);
+#endif
+    return float4(rgb,pixel.a);
+#else
+    return float4(strength*tent(extra,position.xy*rcp_target,rcp_extra*0.5),0);
+#endif
+}
+)";
 inline constexpr char polygon[] = R"(
 cbuffer State:register(b0) {
     float2 size; uint alpha_enable,alpha_ref;

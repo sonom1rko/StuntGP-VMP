@@ -42,6 +42,13 @@ std::string resolve_variant()
     replace_once(text, "cbuffer Resolve : register(b0) {", "[[vk::push_constant]] cbuffer Resolve {");
     return text;
 }
+// One text, macros for the three composites (host_post_process_d3d12.cpp sets them at compile time).
+std::string post_variant(bool with_fxaa, bool bloom)
+{
+    std::string text(post_process);
+    replace_once(text, "cbuffer Constants : register(b0) {", "[[vk::push_constant]] cbuffer Constants {");
+    return "#define FXAA " + std::to_string(int(with_fxaa)) + "\n#define BLOOM " + std::to_string(int(bloom)) + "\n" + text;
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -71,6 +78,10 @@ int main(int argc, char **argv)
                                  : name == "gamma_dither"       ? gamma_variant(false, true)
                                  : name == "gamma_fxaa_dither"  ? gamma_variant(true, true)
                                  : name == "resolve"            ? resolve_variant()
+                                 : name == "post"               ? post_variant(false, false)
+                                 : name == "post_fxaa"          ? post_variant(true, false)
+                                 : name == "post_bloom"         ? post_variant(false, true)
+                                 : name == "post_fxaa_bloom"    ? post_variant(true, true)
                                                                 : throw std::runtime_error("unknown variant " + name);
         std::ofstream(argv[2], std::ios::binary) << text;
         return 0;
