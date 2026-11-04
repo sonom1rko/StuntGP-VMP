@@ -343,7 +343,7 @@ int run_source_menu(App &app, platform::SdlWindow &window, platform::SdlWindowMe
     auto &paced_world = core.frontend().world();
     const auto paced_words = core.window_words();
     host_presentation::InterpolatingPresenter presenter(core.frontend(), core.presentation(), app.renderer, core.counter(),
-                                                        host_presentation::presenter_options(false));
+                                                        host_presentation::presenter_options(host_graphics::current().interpolation));
     DisplayModeMessages display_messages(native_messages, window.native(), core.presentation());
     retail::SourceHostPacedMessages messages(
         display_messages,

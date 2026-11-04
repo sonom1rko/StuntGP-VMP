@@ -849,15 +849,9 @@ struct InterpolatingPresenter::Impl
         motion_next = (motion_next + 1) % guard_history;
         motion_count = std::min(motion_count + 1, guard_history);
     }
-    // Outside Windows the pacer does not present between ticks yet: the setting stays in its file and
-    // the race keeps its own Present.
     static bool interpolation_setting() noexcept
     {
-#if defined(_WIN32)
         return host_graphics::current().interpolation;
-#else
-        return false;
-#endif
     }
     // NEW HOST (R23): live interpolation setting, applied between source passes.
     void apply_settings()

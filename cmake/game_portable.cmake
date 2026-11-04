@@ -566,7 +566,7 @@ if(BUILD_TESTING)
   add_test(NAME platform_win32_crt_compat_contracts COMMAND platform_win32_crt_compat_tests)
   add_executable(source_host_pacing_portable_tests tests/source_host_pacing_portable_tests.cpp
     src/source_host_pacing_portable.cpp src/retail_frontend_clock.cpp)
-  target_link_libraries(source_host_pacing_portable_tests PRIVATE project_options sgn_platform_clock)
+  target_link_libraries(source_host_pacing_portable_tests PRIVATE project_options sgn_platform_clock host_graphics)
   add_test(NAME source_host_pacing_portable_contracts COMMAND source_host_pacing_portable_tests)
   # The game starts and refuses a folder without the retail data, before any window.
   file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/game_empty_root/data/retail/wads)

@@ -1,3 +1,4 @@
+#include "sgn/host_graphics_settings.hpp"
 #include "sgn/host_presentation_presenter.hpp"
 #include "sgn/platform/clock.hpp"
 #include "sgn/renderer.hpp"
@@ -15,11 +16,36 @@ struct sgn::Renderer::Impl
 {
 };
 sgn::Renderer::~Renderer() = default;
+namespace
+{
+bool presenter_active{};
+int presents{};
+std::uint64_t present_ns{};
+} // namespace
 namespace sgn::host_presentation
 {
+// The pacing only asks these; the presenter's own work is not under test here.
 void InterpolatingPresenter::observe_completed_frames()
 {
 }
+bool InterpolatingPresenter::active() const noexcept
+{
+    return presenter_active;
+}
+bool InterpolatingPresenter::wants_present() const noexcept
+{
+    return presenter_active;
+}
+bool InterpolatingPresenter::present(PresentGate *)
+{
+    ++presents;
+    sgn::platform::sleep_until_ns(sgn::platform::monotonic_ns() + present_ns);
+    return true;
+}
+struct InterpolatingPresenter::Impl
+{
+};
+InterpolatingPresenter::~InterpolatingPresenter() = default;
 } // namespace sgn::host_presentation
 namespace
 {
@@ -79,25 +105,86 @@ struct Counter final : FrontendPerformanceCounter
 };
 struct Fixture
 {
+    explicit Fixture(host_presentation::InterpolatingPresenter *presenter = nullptr)
+        : paced{messages, SourceHostPacingWorld{scene, clock, fixed_a, fixed_b, active, mode}, counter, no_renderer,
+                presenter}
+    {
+    }
     Messages messages;
     Counter counter;
     RetailTickClock clock{};
     std::uint32_t scene{1}, fixed_a{}, fixed_b{}, active{1}, mode{};
     std::unique_ptr<Renderer> no_renderer;
-    SourceHostPacedMessages paced{messages,
-                                  SourceHostPacingWorld{scene, clock, fixed_a, fixed_b, active, mode},
-                                  counter,
-                                  no_renderer,
-                                  nullptr};
+    SourceHostPacedMessages paced;
 };
 double elapsed_ms(std::uint64_t from)
 {
     return double(platform::monotonic_ns() - from) / 1e6;
 }
+// Interpolated presents between two ticks 100 ms apart.
+int presents_in_a_tick(std::uint32_t limit, bool vsync, std::uint64_t cost_ns, bool scene_gated = true,
+                       std::uint32_t window_active = 1)
+{
+    auto settings = host_graphics::current();
+    settings.frame_rate_limit = limit;
+    settings.vsync = vsync;
+    host_graphics::set(settings);
+    alignas(host_presentation::InterpolatingPresenter) static std::byte storage[sizeof(host_presentation::InterpolatingPresenter)]{};
+    Fixture f(reinterpret_cast<host_presentation::InterpolatingPresenter *>(storage));
+    f.scene = scene_gated ? 1 : 3;
+    f.active = window_active;
+    f.clock.increment = 100;
+    f.clock.scheduled = static_cast<std::uint32_t>(f.counter.counter()) + 600; // 100 ms
+    presenter_active = true;
+    presents = 0;
+    present_ns = cost_ns;
+    const auto from = platform::monotonic_ns();
+    require(!f.paced.peek_removed(), "the pass is released");
+    const auto waited = elapsed_ms(from);
+    if (scene_gated && window_active)
+        require(waited >= 99.0 && waited < 125.0, "the pass runs at its tick: " + std::to_string(waited) + " ms");
+    presenter_active = false;
+    return presents;
+}
 } // namespace
 
 int main()
 {
+    // Between ticks: interpolated frames, up to the limit, and never past the tick.
+    {
+        auto count = presents_in_a_tick(100, false, 100'000);
+        require(count >= 4 && count <= 11, "100 fps limit: " + std::to_string(count));
+        count = presents_in_a_tick(360, false, 100'000);
+        require(count >= 12 && count <= 37, "360 fps limit: " + std::to_string(count));
+        count = presents_in_a_tick(0, false, 100'000);
+        require(count >= 8 && count <= 25, "no limit, no vsync: the implicit cap: " + std::to_string(count));
+        count = presents_in_a_tick(0, true, 8'000'000);
+        require(count >= 4 && count <= 13, "vsync: the present itself paces: " + std::to_string(count));
+        count = presents_in_a_tick(0, true, 40'000'000);
+        require(count >= 1 && count <= 2, "slow presents are not started past the tick: " + std::to_string(count));
+        require(presents_in_a_tick(100, false, 100'000, false) == 0, "not outside the source clock's scenes");
+        require(presents_in_a_tick(100, false, 100'000, true, 0) == 0, "not while the window stops passes");
+        // A present slower than the gap between ticks still shows one frame per pass: the race shows
+        // nothing else while the presenter is active. Also when the tick is already due.
+        auto settings = host_graphics::current();
+        settings.frame_rate_limit = 0;
+        settings.vsync = true;
+        host_graphics::set(settings);
+        alignas(host_presentation::InterpolatingPresenter) static std::byte
+            storage[sizeof(host_presentation::InterpolatingPresenter)]{};
+        Fixture f(reinterpret_cast<host_presentation::InterpolatingPresenter *>(storage));
+        f.clock.increment = 100;
+        presenter_active = true;
+        present_ns = 30'000'000;
+        for (const auto ahead : {60, 60, 0, 0})
+        {
+            f.clock.scheduled = static_cast<std::uint32_t>(f.counter.counter()) + ahead; // 10 ms, or due
+            presents = 0;
+            require(!f.paced.peek_removed(), "the pass is released");
+            require(presents == 1, "one slow present per pass: " + std::to_string(presents));
+        }
+        presenter_active = false;
+    }
     // The predicate: 0 means a tick is due.
     {
         RetailTickClock c{};

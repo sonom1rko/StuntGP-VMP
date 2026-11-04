@@ -1,15 +1,18 @@
+#include "sgn/host_graphics_settings.hpp"
 #include "sgn/host_presentation_presenter.hpp"
 #include "sgn/platform/clock.hpp"
 #include "sgn/source_host_pacing.hpp"
+#include <algorithm>
 #include <stdexcept>
 #include <thread>
 
 // NEW, porting macOS/Linux (Fase 4.6): the R18 pacing of src/source_host_pacing_win32.cpp without its
 // display feedback. 44EA60 hears "queue empty" under the same rules (a due tick of the unchanged
 // 442490 arithmetic in scenes 1 and 2, a host 60 Hz deadline otherwise, a bounded wait while the
-// window words stop passes), so ticks and game speed are the same; Vulkan's FIFO present paces the
-// frames instead of a frame-latency object. What is not here: presenting interpolated frames between
-// ticks (the presenter is only observed), the frame rate limiter and the R30 waiting refinements.
+// window words stop passes), so ticks and game speed are the same; the backend's present paces the
+// frames instead of a frame-latency object. Between ticks the presenter shows interpolated frames
+// (R19), capped by the frame rate limit (R27), and a present that would run past the due tick is not
+// started (R28b). What is not here: presents inside a pass (R31) and the R30 waiting refinements.
 namespace sgn::retail
 {
 std::uint32_t source_host_counts_until_tick(const RetailTickClock &clock, std::uint32_t observed) noexcept
@@ -30,6 +33,8 @@ std::uint32_t source_host_counts_until_tick(const RetailTickClock &clock, std::u
 namespace
 {
 constexpr std::uint64_t idle_wait_ns = 10'000'000u; // messages are polled, so the idle wait stays short
+// Without vsync and without a limit: the implicit cap of R28b, for a display whose refresh is not asked.
+constexpr std::uint64_t uncapped_interval_ns = 1'000'000'000u / 240u;
 void wait_counts(std::uint64_t counts, std::uint64_t frequency)
 {
     platform::sleep_until_ns(platform::monotonic_ns() + counts * platform::monotonic_frequency / frequency);
@@ -44,6 +49,40 @@ struct SourceHostPacedMessages::Impl
     std::thread::id owner{std::this_thread::get_id()};
     bool idle_waited{}, deadline_valid{};
     std::uint64_t deadline{};
+    std::uint64_t next_present{}, present_cost{};
+    bool presented_since_pass{};
+
+    // One interpolated frame before the tick at `tick_at`, if it fits. True: time passed, look again.
+    // The first one after a pass is not refused: the pass does not present while the presenter is
+    // active, and a blocking present (vsync) would otherwise keep the estimate above every gap.
+    bool present_before_tick(std::uint64_t tick_at)
+    {
+        if (!presenter || !pass_enabled() || !presenter->active() || !presenter->wants_present())
+            return false;
+        const auto settings = host_graphics::current();
+        const std::uint64_t interval = settings.frame_rate_limit ? platform::monotonic_frequency / settings.frame_rate_limit
+                                       : settings.vsync          ? 0u
+                                                                 : uncapped_interval_ns;
+        const auto now = platform::monotonic_ns();
+        if (now < next_present)
+        {
+            if (now >= tick_at)
+                return false;
+            platform::sleep_until_ns(std::min(next_present, tick_at));
+            return true;
+        }
+        if (presented_since_pass && now + present_cost >= tick_at)
+            return false; // the pass runs on time and the present follows it
+        if (!presenter->present())
+            return false;
+        presented_since_pass = true;
+        // The estimate rises at once on a slow frame and decays slowly (R28b).
+        const auto done = platform::monotonic_ns();
+        present_cost = std::max(done - now, present_cost - present_cost / 16u);
+        // Slots keep their phase while on time; a late present restarts it (R27).
+        next_present = next_present + interval > now ? next_present + interval : now + interval;
+        return true;
+    }
 
     bool pass_enabled() const noexcept
     { // 44EB09..44EB19
@@ -86,9 +125,13 @@ struct SourceHostPacedMessages::Impl
                 deadline_valid = false;
                 const auto observed = read_frontend_counter_434820(counter); // fresh host read, not stored
                 const auto counts = source_host_counts_until_tick(world.clock, observed);
+                const auto tick_at =
+                    platform::monotonic_ns() + counts * platform::monotonic_frequency / source_frequency();
+                if (present_before_tick(tick_at))
+                    continue;
                 if (counts)
                 {
-                    wait_counts(counts, source_frequency());
+                    platform::sleep_until_ns(tick_at);
                     continue;
                 }
             }
@@ -109,6 +152,7 @@ struct SourceHostPacedMessages::Impl
                 deadline += increment;
             }
             idle_waited = false;
+            presented_since_pass = false;
             return false; // 44EAEA JZ taken: 44E9D0 and the unchanged pass follow
         }
     }
