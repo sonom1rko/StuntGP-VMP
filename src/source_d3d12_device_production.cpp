@@ -5,7 +5,11 @@
 #include "sgn/race_session.hpp"
 #include "sgn/gpu_world.hpp" //NEW host rendering (gpu_world R19)
 #include "sgn/format_require.hpp"
+#if defined(_WIN32)
 #include <d3d.h>
+#else
+#include "sgn/platform/d3d_legacy_compat.hpp"
+#endif
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -13,10 +17,12 @@ namespace sgn::retail
 {
 namespace
 {
+#if defined(_WIN32)
 // Offsets verified against42F420's descriptor copy at+68 and Windows SDK.
 static_assert(0x68 + offsetof(D3DDEVICEDESC, dpcTriCaps) + offsetof(D3DPRIMCAPS, dwAlphaCmpCaps) == 0xe4);
 static_assert(0x68 + offsetof(D3DDEVICEDESC, dpcTriCaps) + offsetof(D3DPRIMCAPS, dwShadeCaps) == 0xe8);
 static_assert(0x68 + offsetof(D3DDEVICEDESC, dpcTriCaps) + offsetof(D3DPRIMCAPS, dwTextureFilterCaps) == 0xf0);
+#endif
 using sgn::format_check::require;
 PolygonDeviceState new_host_stage_policy()
 {

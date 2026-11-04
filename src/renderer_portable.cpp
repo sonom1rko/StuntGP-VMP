@@ -380,6 +380,14 @@ Renderer::Renderer(std::unique_ptr<render::IRenderBackend> backend, HWND window,
 {
 }
 Renderer::~Renderer() = default;
+// The source's catalogue has one entry: the device the backend opens is chosen by the backend.
+std::vector<RendererAdapterInfo> Renderer::enumerate_d3d12_adapters(bool)
+{
+    RendererAdapterInfo adapter;
+    adapter.description = "Vulkan";
+    adapter.dedicated_video_bytes = 256u * 1024u * 1024u;
+    return {adapter};
+}
 RendererDeviceInfo Renderer::device_info() const
 {
     // D3D12_FORMAT_SUPPORT1 words of what Vulkan 1.3 guarantees for these formats, and the
@@ -387,6 +395,7 @@ RendererDeviceInfo Renderer::device_info() const
     constexpr std::uint32_t texture2d = 0x20, shader_sample = 0x200, render_target = 0x4000, blendable = 0x8000,
                             depth_stencil = 0x10000;
     RendererDeviceInfo info;
+    info.adapter = enumerate_d3d12_adapters().front();
     info.adapter.description = impl_->telemetry.adapter;
     info.rgba8_support = texture2d | shader_sample | render_target | blendable;
     info.a1rgb5_support = texture2d | shader_sample;
@@ -524,6 +533,16 @@ std::vector<PolygonGpuTexture> Renderer::generate_polygon_textures(std::uint32_t
                                                                    std::uint32_t dimension)
 {
     return impl_->generate(primary, alternate, dimension);
+}
+// The inspection overlay (race_overlay_textures) is linked with the session but never built on the
+// source path: its textures live in the viewer of renderer.cpp, which is not here.
+std::array<unsigned, 2> Renderer::texture_dimensions(unsigned) const
+{
+    throw FormatError("the inspection overlay is not on this backend");
+}
+void Renderer::replace_texture(unsigned, const Image &)
+{
+    throw FormatError("the inspection overlay is not on this backend");
 }
 void Renderer::wait_transient_present_buffer()
 {

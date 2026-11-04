@@ -1,8 +1,11 @@
 #pragma once
+#include "sgn/platform/native_window.hpp"
 #include "sgn/source_application_window_messages.hpp"
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,7 +32,7 @@ struct SDL_Window;
 namespace sgn::platform
 {
 inline constexpr std::uint32_t WM_DESTROY = 0x0002, WM_MOVE = 0x0003, WM_SIZE = 0x0005, WM_CLOSE = 0x0010,
-                               WM_ACTIVATEAPP = 0x001C, WM_CHAR = 0x0102;
+                               WM_QUIT = 0x0012, WM_ACTIVATEAPP = 0x001C, WM_CHAR = 0x0102;
 inline constexpr std::uintptr_t SIZE_RESTORED = 0, SIZE_MINIMIZED = 1;
 
 // Windows-1252 byte of a Unicode code point, or '?' if it has none (0 for U+0000).
@@ -75,11 +78,16 @@ class SdlWindowMessageLoop final : public retail::SourceWindowMessagePlatform
   public:
     using Procedure = std::function<std::intptr_t(const retail::SourceWindowMessage &)>;
     explicit SdlWindowMessageLoop(SdlWindow &);
+    ~SdlWindowMessageLoop() override;
     void set_procedure(Procedure);
     // PeekMessage/DispatchMessage until the queue is empty: translates pending SDL events,
     // dispatches them to the procedure, then runs the owner thread's posted work. Returns false
     // once WM_QUIT has been posted.
     bool pump();
+    // NEW (Fase 4.6) PeekMessage(PM_REMOVE): the next message, without dispatching it, for a loop
+    // that dispatches itself (44EA60). Translates pending SDL events and runs the owner thread's
+    // posted work first. WM_QUIT comes last, once, when the queue is empty.
+    std::optional<retail::SourceWindowMessage> peek();
     bool quit_posted() const noexcept
     {
         return quit_;
@@ -88,11 +96,18 @@ class SdlWindowMessageLoop final : public retail::SourceWindowMessagePlatform
     bool is_iconic(std::uintptr_t window) override;
     std::intptr_t default_window_proc(const retail::SourceWindowMessage &) override;
     void dispatch(const retail::SourceWindowMessage &);
+    // DestroyWindow, as native_window.hpp's destroy_window.
+    void destroy_window();
+    bool owns(std::uintptr_t token) const noexcept
+    {
+        return token != 0 && token == window_.token();
+    }
 
   private:
     SdlWindow &window_;
     Procedure procedure_;
-    bool quit_{};
+    std::deque<retail::SourceWindowMessage> queue_;
+    bool quit_{}, quit_delivered_{};
     std::uint32_t thread_;
 };
 } // namespace sgn::platform

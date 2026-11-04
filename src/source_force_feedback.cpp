@@ -3,7 +3,11 @@
 #include "sgn/menu_directinput_startup.hpp" // receiving applies the shared-owner extension
 #include "sgn/race_session.hpp"
 #include "sgn/vehicle_stunt_awards.hpp"
+#if defined(_WIN32)
 #include <dinput.h>
+#else
+#include "sgn/platform/dinput_compat.hpp"
+#endif
 #include <bit>
 #include <cfenv>
 #include <cmath>

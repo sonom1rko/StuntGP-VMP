@@ -2,7 +2,11 @@
 #include "sgn/source_application_entry.hpp"
 #include "sgn/source_application_window_messages.hpp"
 #include "sgn/window_input_owner.hpp"
+#if defined(_WIN32)
 #include <Windows.h>
+#else
+#include "sgn/platform/win32_handles.hpp"
+#endif
 #include <exception>
 
 namespace sgn

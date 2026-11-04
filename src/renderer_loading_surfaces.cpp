@@ -1,5 +1,9 @@
 #include "sgn/renderer_loading_surfaces.hpp"
+#if defined(_WIN32)
 #include <ddraw.h>
+#else
+#include "sgn/platform/d3d_legacy_compat.hpp"
+#endif
 #include "sgn/material_d3d12.hpp"
 #include "sgn/host_wide_menu.hpp"
 

@@ -146,7 +146,76 @@ void SdlWindow::destroy() noexcept
     window_ = nullptr;
 }
 
-SdlWindowMessageLoop::SdlWindowMessageLoop(SdlWindow &window) : window_(window), thread_(thread_token()) {}
+namespace
+{
+SdlWindowMessageLoop *game_window_loop{}; // the owner thread's; the process has one game window
+}
+SdlWindowMessageLoop::SdlWindowMessageLoop(SdlWindow &window) : window_(window), thread_(thread_token())
+{
+    game_window_loop = this;
+}
+SdlWindowMessageLoop::~SdlWindowMessageLoop()
+{
+    if (game_window_loop == this)
+        game_window_loop = nullptr;
+}
+bool window_alive(std::uintptr_t token) noexcept
+{
+    return game_window_loop && game_window_loop->owns(token);
+}
+bool window_minimized(std::uintptr_t token) noexcept
+{
+    return window_alive(token) && (SDL_GetWindowFlags(reinterpret_cast<SDL_Window *>(token)) & SDL_WINDOW_MINIMIZED);
+}
+std::pair<int, int> window_client_extent(std::uintptr_t token)
+{
+    if (!window_alive(token))
+        throw FormatError("GetClientRect of a window that is not alive");
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(reinterpret_cast<SDL_Window *>(token), &width, &height);
+    return {width, height};
+}
+void destroy_window(std::uintptr_t token)
+{
+    if (!window_alive(token))
+        throw FormatError("DestroyWindow of a window that is not alive");
+    game_window_loop->destroy_window();
+}
+void SdlWindowMessageLoop::destroy_window()
+{
+    const auto token = window_.token();
+    if (!token)
+        return;
+    dispatch({token, WM_DESTROY, 0, 0});
+    window_.destroy();
+}
+std::optional<retail::SourceWindowMessage> SdlWindowMessageLoop::peek()
+{
+    if (thread_token() != thread_)
+        throw FormatError("the window message loop belongs to the thread that created it");
+    SDL_Event event;
+    while (SDL_PollEvent(&event))
+    {
+        const auto token = window_.token();
+        if (!token)
+            continue; // destroyed window: nothing is delivered
+        for (const auto &message : window_messages_of(event, window_.id(), token))
+            queue_.push_back(message);
+    }
+    (void)pump_owner_messages();
+    if (!queue_.empty())
+    {
+        const auto message = queue_.front();
+        queue_.pop_front();
+        return message;
+    }
+    if (quit_ && !quit_delivered_)
+    {
+        quit_delivered_ = true;
+        return retail::SourceWindowMessage{0, WM_QUIT, 0, 0};
+    }
+    return std::nullopt;
+}
 void SdlWindowMessageLoop::set_procedure(Procedure procedure)
 {
     procedure_ = std::move(procedure);
@@ -186,9 +255,7 @@ std::intptr_t SdlWindowMessageLoop::default_window_proc(const retail::SourceWind
 {
     if (message.id == WM_CLOSE && message.window == window_.token() && message.window != 0)
     {
-        // DefWindowProc(WM_CLOSE) = DestroyWindow, which sends WM_DESTROY first.
-        dispatch({message.window, WM_DESTROY, 0, 0});
-        window_.destroy();
+        destroy_window(); // DefWindowProc(WM_CLOSE) = DestroyWindow, which sends WM_DESTROY first.
     }
     return 0;
 }

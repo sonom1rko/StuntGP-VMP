@@ -3,6 +3,7 @@
 #include "sgn/platform/sdl3_window.hpp"
 #include <SDL3/SDL.h>
 #include <iostream>
+#include <vector>
 
 // NEW (porting macOS/Linux, Fase 3.5): SDL events as the source window procedure's messages,
 // and the message loop that drives 44E6D0 (source_window_proc_44e6d0) on an SDL window, with
@@ -135,6 +136,62 @@ int main()
         require(!loop.pump(), "pump: WM_QUIT after the window is destroyed");
         require(destroys == 1 && window.token() == 0, "WM_CLOSE -> WM_DESTROY -> PostQuitMessage, window destroyed");
         require(!loop.pump() && destroys == 1, "a destroyed window receives nothing");
+    }
+    catch (const std::exception &e)
+    {
+        require(false, e.what());
+    }
+    // NEW (Fase 4.6): PeekMessage, and what a window token answers.
+    try
+    {
+        SdlRuntime video(SDL_INIT_VIDEO);
+        SdlWindow window("peek", 320, 240);
+        SdlWindowMessageLoop loop(window);
+        std::vector<std::uint32_t> delivered;
+        loop.set_procedure([&](const sgn::retail::SourceWindowMessage &message) {
+            delivered.push_back(message.id);
+            if (message.id == WM_DESTROY)
+                loop.post_quit_zero();
+            return std::intptr_t{};
+        });
+        require(window_alive(window.token()) && !window_alive(window.token() + 1) && !window_alive(0), "IsWindow");
+        const auto token = window.token();
+        const auto [width, height] = window_client_extent(token);
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(window.native(), &w, &h);
+        require(width == w && height == h, "GetClientRect is the pixel size");
+        require(!window_minimized(token), "IsIconic");
+        while (loop.peek()) // SDL's own start-up events
+            ;
+        delivered.clear();
+        bool ran = false;
+        require(OwnerQueue::current()->post([&] { ran = true; }), "post work");
+        auto focus = window_event(SDL_EVENT_WINDOW_FOCUS_GAINED, window.id());
+        auto lost = window_event(SDL_EVENT_WINDOW_FOCUS_LOST, window.id());
+        require(SDL_PushEvent(&focus) && SDL_PushEvent(&lost), "push");
+        auto first = loop.peek();
+        require(first && first->id == WM_ACTIVATEAPP && first->wparam == 1 && first->window == token, "first message");
+        require(delivered.empty(), "peeking dispatches nothing");
+        require(ran, "posted work runs in the peek");
+        auto second = loop.peek();
+        require(second && second->wparam == 0, "second message, in order");
+        require(!loop.peek(), "an empty queue");
+        destroy_window(token);
+        require(delivered == std::vector<std::uint32_t>{WM_DESTROY} && window.token() == 0, "DestroyWindow sends WM_DESTROY");
+        require(!window_alive(token), "a destroyed window is not alive");
+        auto quit = loop.peek();
+        require(quit && quit->id == WM_QUIT && quit->wparam == 0, "WM_QUIT comes after the queue");
+        require(!loop.peek(), "WM_QUIT comes once");
+        bool refused = false;
+        try
+        {
+            destroy_window(token);
+        }
+        catch (const std::exception &)
+        {
+            refused = true;
+        }
+        require(refused, "DestroyWindow of a dead window");
     }
     catch (const std::exception &e)
     {

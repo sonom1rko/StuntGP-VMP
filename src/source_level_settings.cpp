@@ -10,7 +10,7 @@
 #include <bit>
 #include <span>
 
-#if !defined(_WIN32) || !defined(_M_X64) || defined(_M_ARM64EC)
+#if defined(_WIN32) && (!defined(_M_X64) || defined(_M_ARM64EC))
 #error The42CC20 arithmetic receiver requires native Windows AMD64.
 #endif
 

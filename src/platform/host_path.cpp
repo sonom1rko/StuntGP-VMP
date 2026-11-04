@@ -1,8 +1,13 @@
 #include "sgn/platform/host_path.hpp"
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <system_error>
 #include <vector>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 // NEW, porting macOS/Linux (Fase 3.3c): see include/sgn/platform/host_path.hpp.
 namespace sgn::platform
@@ -51,5 +56,23 @@ std::filesystem::path host_path(const std::filesystem::path &base, std::string_v
         }
     }
     return current;
+}
+std::filesystem::path executable_path()
+{
+#if defined(__APPLE__)
+    std::uint32_t size = 0;
+    (void)_NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0)
+        return {};
+    path.resize(std::strlen(path.c_str()));
+    std::error_code error;
+    auto resolved = std::filesystem::canonical(path, error);
+    return error ? std::filesystem::path(path) : resolved;
+#else
+    std::error_code error;
+    auto resolved = std::filesystem::read_symlink("/proc/self/exe", error);
+    return error ? std::filesystem::path{} : resolved;
+#endif
 }
 } // namespace sgn::platform

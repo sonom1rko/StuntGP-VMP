@@ -1,4 +1,7 @@
 #include "sgn/source_application_final_shutdown.hpp"
+#if !defined(_WIN32)
+#include "sgn/platform/native_window.hpp"
+#endif
 #include "sgn/source_menu_shutdown.hpp"
 #include "sgn/source_d3d12_device_production.hpp"
 #include "sgn/source_application_surfaces_late_bound.hpp"
@@ -78,8 +81,12 @@ void SourceApplicationFinalShutdown::release_display_422a60()
     {
         // Original callback plumbing remains App-owned. WM_DESTROY must still
         // receive its source/default processing, with GPU entry already retired.
+#if defined(_WIN32)
         if (!::DestroyWindow(window))
             throw FormatError("NEW HOST final DestroyWindow failed");
+#else
+        sgn::platform::destroy_window(reinterpret_cast<std::uintptr_t>(window));
+#endif
         window_ = nullptr;
     }
 }

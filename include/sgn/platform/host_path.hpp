@@ -13,4 +13,6 @@
 namespace sgn::platform
 {
 std::filesystem::path host_path(const std::filesystem::path &base, std::string_view windows_relative);
+// NEW (Fase 4.6): this program's own file (GetModuleFileName), empty when the system cannot say.
+std::filesystem::path executable_path();
 } // namespace sgn::platform

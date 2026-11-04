@@ -1,6 +1,14 @@
 #pragma once
+#if defined(_WIN32)
 #include <Windows.h>
 #include <ddraw.h>
+#else
+#include "sgn/platform/win32_handles.hpp"
+struct IDirectDraw;
+struct IDirectDraw4;
+struct IDirectDrawPalette;
+struct IDirectDrawSurface4;
+#endif
 #include <span>
 #include <cstdint>
 

@@ -177,9 +177,7 @@ class Renderer
     std::unique_ptr<Impl> impl_;
 
   public:
-#if defined(_WIN32)
     static std::vector<RendererAdapterInfo> enumerate_d3d12_adapters(bool software_only = false);
-#endif
     RendererDeviceInfo device_info() const; // read-only query of this actual device/targets
     Renderer(HWND window, RenderOptions options);
 #if !defined(_WIN32)
