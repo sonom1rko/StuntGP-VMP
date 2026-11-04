@@ -17,6 +17,8 @@ struct FormatError : std::runtime_error
     using runtime_error::runtime_error;
 };
 Bytes read_file(const std::filesystem::path &path);
+// The file of a model as the source names it, under the retail root.
+std::filesystem::path retail_model_path(const std::filesystem::path &root, std::string_view name);
 std::string canonical(std::string value);
 std::uint16_t name_hash(std::string_view name);
 struct Vec3

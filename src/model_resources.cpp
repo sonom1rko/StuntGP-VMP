@@ -45,7 +45,7 @@ ModelResource::ModelResource(const AssetStore &assets, const std::filesystem::pa
     : source_name_(name)
 {
     validate_name(name);
-    const auto raw = read_file(retail_root / "meshdata" / (name + ".PMD"));
+    const auto raw = read_file(retail_model_path(retail_root, name));
     // Existing validated parser checks all section spans, overlap, every part
     // transform index and the authored LOD domain before raw word ownership.
     auto first = assets.rig(name, 0, track_set);
