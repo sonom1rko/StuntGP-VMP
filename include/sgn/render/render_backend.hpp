@@ -43,6 +43,15 @@ struct RenderTextureFacts
 // flip (Renderer's polygon surface roles). 0 is the screen itself.
 using RenderSurface = std::uint64_t;
 
+// How a source frame is finished: MSAA sample count of the scene (R23), FXAA and the dithered store
+// of the gamma pass (R23, R27).
+struct RenderQuality
+{
+    std::uint32_t samples{1};
+    bool fxaa{}, smooth_gradients{};
+    bool operator==(const RenderQuality &) const = default;
+};
+
 class IRenderBackend
 {
   public:
@@ -71,6 +80,9 @@ class IRenderBackend
                                 const std::function<RenderTexture(std::uint32_t token)> &texture,
                                 const PolygonRasterQuality &) = 0;
 
+    // The quality of the following source frames; the sample count is lowered to one the device has.
+    // Returns that count. Not between begin and end of a frame.
+    virtual std::uint32_t apply_quality(const RenderQuality &) = 0;
     // Whether frames wait for the display's refresh; a backend without a display has nothing to do.
     virtual void set_vsync(bool)
     {

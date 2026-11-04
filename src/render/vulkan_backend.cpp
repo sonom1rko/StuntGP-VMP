@@ -733,7 +733,7 @@ class TextureStore
 // textures and samplers, and the 24 plan constants as push constants.
 class PolygonRenderer
 {
-    using PipelineId = std::tuple<PolygonPipelineKey, std::uint32_t>; // key, primitive type
+    using PipelineId = std::tuple<PolygonPipelineKey, std::uint32_t, std::uint32_t>; // key, primitive type, samples
     using SetId = std::tuple<VkImageView, VkImageView, VkSampler, VkSampler>;
     struct FrameData
     {
@@ -750,9 +750,11 @@ class PolygonRenderer
     const Context *c_{};
     TextureStore *store_{};
     VkFormat color_format_{};
-    VkShaderModule vs_{}, ps_{};
+    VkShaderModule vs_{};
+    std::array<VkShaderModule, 4> ps_{}; // index: alpha-to-coverage + 2 * smooth magnification
     VkDescriptorSetLayout set_layout_{};
     VkPipelineLayout layout_{};
+    std::uint32_t samples_{1}; // of the frame being recorded
     std::map<PipelineId, VkPipeline> pipelines_;
     std::array<FrameData, Frames::count> frames_;
     RenderTexture blank_{};
@@ -760,6 +762,7 @@ class PolygonRenderer
     VmaAllocation depth_allocation_{};
     VkImageView depth_view_{};
     VkExtent2D depth_extent_{};
+    std::uint32_t depth_samples_{1};
     static constexpr VkFormat depth_format = VK_FORMAT_D32_SFLOAT;
 
     void release_outgrown(FrameData &frame)
@@ -800,7 +803,7 @@ class PolygonRenderer
     }
     VkPipeline pipeline(const PolygonPipelineKey &key, std::uint32_t type)
     {
-        const PipelineId id{key, type == 2 || type == 5 ? type : 4u};
+        const PipelineId id{key, type == 2 || type == 5 ? type : 4u, samples_};
         if (const auto found = pipelines_.find(id); found != pipelines_.end())
             return found->second;
         VkPipelineShaderStageCreateInfo stages[2]{
@@ -810,7 +813,7 @@ class PolygonRenderer
         stages[0].module = vs_;
         stages[0].pName = "vs";
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps_;
+        stages[1].module = ps_[key.alpha_to_coverage + 2u * key.smooth_magnification];
         stages[1].pName = "ps";
         // FVF 0x2C4: XYZRHW, diffuse, specular, two UV pairs; 40 bytes.
         const VkVertexInputBindingDescription binding{0, 40, VK_VERTEX_INPUT_RATE_VERTEX};
@@ -843,7 +846,8 @@ class PolygonRenderer
         raster.frontFace = key.cull == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
         auto multisample =
             vk<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
-        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        multisample.rasterizationSamples = VkSampleCountFlagBits(samples_);
+        multisample.alphaToCoverageEnable = key.alpha_to_coverage ? VK_TRUE : VK_FALSE;
         auto depth = vk<VkPipelineDepthStencilStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO);
         depth.depthTestEnable = key.z ? VK_TRUE : VK_FALSE;
         depth.depthWriteEnable = key.zwrite ? VK_TRUE : VK_FALSE;
@@ -955,7 +959,9 @@ class PolygonRenderer
         store_ = &store;
         color_format_ = color_format;
         vs_ = module(sgn_polygon_vs, sizeof(sgn_polygon_vs));
-        ps_ = module(sgn_polygon_ps, sizeof(sgn_polygon_ps));
+        ps_ = {module(sgn_polygon_ps, sizeof(sgn_polygon_ps)), module(sgn_polygon_a2c_ps, sizeof(sgn_polygon_a2c_ps)),
+               module(sgn_polygon_smooth_ps, sizeof(sgn_polygon_smooth_ps)),
+               module(sgn_polygon_a2c_smooth_ps, sizeof(sgn_polygon_a2c_smooth_ps))};
         std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
         for (std::uint32_t i = 0; i < 4; ++i)
         {
@@ -997,13 +1003,17 @@ class PolygonRenderer
         vkDestroyPipelineLayout(c_->device, layout_, nullptr);
         vkDestroyDescriptorSetLayout(c_->device, set_layout_, nullptr);
         vkDestroyShaderModule(c_->device, vs_, nullptr);
-        vkDestroyShaderModule(c_->device, ps_, nullptr);
+        for (auto module : ps_)
+            vkDestroyShaderModule(c_->device, module, nullptr);
         c_ = nullptr;
     }
-    // The depth buffer of a target size. Replacing it waits for the GPU.
-    VkImageView depth_view(VkExtent2D extent)
+    // The depth buffer of a frame, and the sample count of the pipelines that draw it. Replacing the
+    // buffer waits for the GPU.
+    VkImageView depth_view(VkExtent2D extent, std::uint32_t samples = 1)
     {
-        if (depth_ && depth_extent_.width == extent.width && depth_extent_.height == extent.height)
+        samples_ = samples;
+        if (depth_ && depth_extent_.width == extent.width && depth_extent_.height == extent.height &&
+            depth_samples_ == samples)
             return depth_view_;
         vkDeviceWaitIdle(c_->device);
         release_depth();
@@ -1012,7 +1022,7 @@ class PolygonRenderer
         image.format = depth_format;
         image.extent = {extent.width, extent.height, 1};
         image.mipLevels = image.arrayLayers = 1;
-        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.samples = VkSampleCountFlagBits(samples);
         image.tiling = VK_IMAGE_TILING_OPTIMAL;
         image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         VmaAllocationCreateInfo memory{};
@@ -1021,6 +1031,7 @@ class PolygonRenderer
               "vmaCreateImage (depth)");
         depth_view_ = make_view(c_->device, depth_, depth_format, 1, VK_IMAGE_ASPECT_DEPTH_BIT);
         depth_extent_ = extent;
+        depth_samples_ = samples;
         return depth_view_;
     }
     // Before rendering: the depth buffer leaves the previous frame's writes behind (its contents
@@ -1121,7 +1132,12 @@ class PolygonRenderer
                     samplers[stage] = store_->sampler(
                         resolve_polygon_sampler(*d.samplers[stage], quality, store_->facts(handle).levels));
                 }
-            const auto wanted = pipeline(d.pipeline, d.type);
+            // The variants of the pipeline state, as polygon_d3d12.cpp's plan: alpha-to-coverage only
+            // under MSAA (R23); smooth magnification not on screen-flat 2D art (R28).
+            auto key = d.pipeline;
+            key.alpha_to_coverage = quality.alpha_to_coverage && samples_ > 1 && d.coverage_capable ? 1u : 0u;
+            key.smooth_magnification = quality.smooth_magnification && d.smooth_capable && !d.screen_flat ? 1u : 0u;
+            const auto wanted = pipeline(key, d.type);
             if (wanted != bound)
             {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
@@ -1177,17 +1193,28 @@ class SurfaceStore
     VkDescriptorSetLayout set_layout_{};
     VkDescriptorPool pool_{};
     VkPipelineLayout layout_{};
-    VkPipeline pipeline_{};
+    std::array<VkShaderModule, 4> gamma_ps_{}; // index: FXAA + 2 * dither
+    std::array<VkPipeline, 4> gamma_{};
+    VkSampler bilinear_{};
+    // MSAA: the frame is drawn into scene_samples_, and the linear-light resolve (R27) writes scene_.
+    Image scene_samples_;
+    std::uint32_t scene_sample_count_{1};
+    VkShaderModule resolve_ps_{};
+    VkDescriptorSetLayout resolve_set_layout_{};
+    VkPipelineLayout resolve_layout_{};
+    VkPipeline resolve_{};
+    std::array<VkDescriptorSet, Frames::count> resolve_sets_{};
+    RenderQuality quality_{};
     std::array<GammaSlot, Frames::count> slots_;
 
-    Image make_image(RenderExtent extent, VkImageUsageFlags usage)
+    Image make_image(RenderExtent extent, VkImageUsageFlags usage, std::uint32_t samples = 1)
     {
         auto info = vk<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
         info.imageType = VK_IMAGE_TYPE_2D;
         info.format = format_;
         info.extent = {extent.width, extent.height, 1};
         info.mipLevels = info.arrayLayers = 1;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.samples = VkSampleCountFlagBits(samples);
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = usage;
         VmaAllocationCreateInfo memory{};
@@ -1215,7 +1242,7 @@ class SurfaceStore
         check(vkCreateShaderModule(c_->device, &info, nullptr, &out), "vkCreateShaderModule (gamma)");
         return out;
     }
-    void create_pipeline()
+    VkPipeline create_pipeline(VkShaderModule pixel, VkPipelineLayout layout)
     {
         VkPipelineShaderStageCreateInfo stages[2]{
             vk<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO),
@@ -1224,7 +1251,7 @@ class SurfaceStore
         stages[0].module = vs_;
         stages[0].pName = "vs";
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = ps_;
+        stages[1].module = pixel;
         stages[1].pName = "ps";
         auto input = vk<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
         auto assembly =
@@ -1263,9 +1290,11 @@ class SurfaceStore
         info.pMultisampleState = &multisample;
         info.pColorBlendState = &color;
         info.pDynamicState = &dynamic;
-        info.layout = layout_;
-        check(vkCreateGraphicsPipelines(c_->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_),
+        info.layout = layout;
+        VkPipeline pipeline{};
+        check(vkCreateGraphicsPipelines(c_->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline),
               "vkCreateGraphicsPipelines (gamma)");
+        return pipeline;
     }
 
   public:
@@ -1275,24 +1304,48 @@ class SurfaceStore
         allocator_ = allocator;
         format_ = format;
         vs_ = module(sgn_gamma_vs, sizeof(sgn_gamma_vs));
-        ps_ = module(sgn_gamma_ps, sizeof(sgn_gamma_ps));
-        const VkDescriptorSetLayoutBinding bindings[2]{
+        gamma_ps_ = {module(sgn_gamma_ps, sizeof(sgn_gamma_ps)), module(sgn_gamma_fxaa_ps, sizeof(sgn_gamma_fxaa_ps)),
+                     module(sgn_gamma_dither_ps, sizeof(sgn_gamma_dither_ps)),
+                     module(sgn_gamma_fxaa_dither_ps, sizeof(sgn_gamma_fxaa_dither_ps))};
+        resolve_ps_ = module(sgn_resolve_ps, sizeof(sgn_resolve_ps));
+        auto sampler = vk<VkSamplerCreateInfo>(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO);
+        sampler.magFilter = sampler.minFilter = VK_FILTER_LINEAR;
+        sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        check(vkCreateSampler(c.device, &sampler, nullptr, &bilinear_), "vkCreateSampler (gamma)");
+        const VkDescriptorSetLayoutBinding bindings[3]{
             {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-            {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+            {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
         auto set_info = vk<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
-        set_info.bindingCount = 2;
+        set_info.bindingCount = 3;
         set_info.pBindings = bindings;
         check(vkCreateDescriptorSetLayout(c.device, &set_info, nullptr, &set_layout_), "vkCreateDescriptorSetLayout (gamma)");
+        const VkPushConstantRange frame{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32}; // the Frame cbuffer of FXAA and dither
         auto layout = vk<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
         layout.setLayoutCount = 1;
         layout.pSetLayouts = &set_layout_;
+        layout.pushConstantRangeCount = 1;
+        layout.pPushConstantRanges = &frame;
         check(vkCreatePipelineLayout(c.device, &layout, nullptr, &layout_), "vkCreatePipelineLayout (gamma)");
-        create_pipeline();
-        const VkDescriptorPoolSize sizes[2]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, Frames::count},
-                                            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Frames::count}};
+        for (std::size_t i = 0; i < gamma_.size(); ++i)
+            gamma_[i] = create_pipeline(gamma_ps_[i], layout_);
+        const VkDescriptorSetLayoutBinding resolve_binding{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1,
+                                                           VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        set_info.bindingCount = 1;
+        set_info.pBindings = &resolve_binding;
+        check(vkCreateDescriptorSetLayout(c.device, &set_info, nullptr, &resolve_set_layout_),
+              "vkCreateDescriptorSetLayout (resolve)");
+        const VkPushConstantRange count{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32}; // HLSL packing: uint3 starts at 16
+        layout.pSetLayouts = &resolve_set_layout_;
+        layout.pPushConstantRanges = &count;
+        check(vkCreatePipelineLayout(c.device, &layout, nullptr, &resolve_layout_), "vkCreatePipelineLayout (resolve)");
+        resolve_ = create_pipeline(resolve_ps_, resolve_layout_);
+        const VkDescriptorPoolSize sizes[3]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * Frames::count},
+                                            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Frames::count},
+                                            {VK_DESCRIPTOR_TYPE_SAMPLER, Frames::count}};
         auto pool = vk<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-        pool.maxSets = Frames::count;
-        pool.poolSizeCount = 2;
+        pool.maxSets = 2 * Frames::count;
+        pool.poolSizeCount = 3;
         pool.pPoolSizes = sizes;
         check(vkCreateDescriptorPool(c.device, &pool, nullptr, &pool_), "vkCreateDescriptorPool (gamma)");
         for (auto &slot : slots_)
@@ -1313,6 +1366,34 @@ class SurfaceStore
             alloc.pSetLayouts = &set_layout_;
             check(vkAllocateDescriptorSets(c.device, &alloc, &slot.set), "vkAllocateDescriptorSets (gamma)");
         }
+        for (auto &set : resolve_sets_)
+        {
+            auto alloc = vk<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+            alloc.descriptorPool = pool_;
+            alloc.descriptorSetCount = 1;
+            alloc.pSetLayouts = &resolve_set_layout_;
+            check(vkAllocateDescriptorSets(c.device, &alloc, &set), "vkAllocateDescriptorSets (resolve)");
+        }
+    }
+    // The highest sample count at or below `requested` that colour, depth and sampling all have.
+    std::uint32_t supported_samples(std::uint32_t requested) const noexcept
+    {
+        const auto &l = c_->properties.limits;
+        const auto counts = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts & l.sampledImageColorSampleCounts;
+        for (std::uint32_t samples = 8; samples > 1; samples /= 2)
+            if (samples <= requested && (counts & samples))
+                return samples;
+        return 1;
+    }
+    std::uint32_t apply_quality(const RenderQuality &quality)
+    {
+        quality_ = quality;
+        quality_.samples = supported_samples(quality.samples);
+        return quality_.samples;
+    }
+    std::uint32_t samples() const noexcept
+    {
+        return quality_.samples;
     }
     void destroy()
     {
@@ -1322,15 +1403,23 @@ class SurfaceStore
             release(image);
         surfaces_.clear();
         release(scene_);
+        release(scene_samples_);
         for (auto &slot : slots_)
             if (slot.buffer)
                 vmaDestroyBuffer(allocator_, slot.buffer, slot.allocation);
         vkDestroyDescriptorPool(c_->device, pool_, nullptr);
-        vkDestroyPipeline(c_->device, pipeline_, nullptr);
+        for (auto pipeline : gamma_)
+            vkDestroyPipeline(c_->device, pipeline, nullptr);
+        vkDestroyPipeline(c_->device, resolve_, nullptr);
         vkDestroyPipelineLayout(c_->device, layout_, nullptr);
+        vkDestroyPipelineLayout(c_->device, resolve_layout_, nullptr);
         vkDestroyDescriptorSetLayout(c_->device, set_layout_, nullptr);
+        vkDestroyDescriptorSetLayout(c_->device, resolve_set_layout_, nullptr);
+        vkDestroySampler(c_->device, bilinear_, nullptr);
         vkDestroyShaderModule(c_->device, vs_, nullptr);
-        vkDestroyShaderModule(c_->device, ps_, nullptr);
+        for (auto module : gamma_ps_)
+            vkDestroyShaderModule(c_->device, module, nullptr);
+        vkDestroyShaderModule(c_->device, resolve_ps_, nullptr);
         c_ = nullptr;
     }
     RenderSurface add(RenderExtent extent)
@@ -1357,29 +1446,86 @@ class SurfaceStore
             throw VulkanError("unknown surface");
         return found->second;
     }
-    // The scene image of a target size. Replacing it waits for the GPU; call outside a recording.
+    // The image a frame of a target size is drawn into. Replacing it waits for the GPU; call outside
+    // a recording.
     VkImageView scene_view(RenderExtent extent)
     {
+        constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         if (scene_.extent != extent)
         {
             vkDeviceWaitIdle(c_->device);
             release(scene_);
-            scene_ = make_image(extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            scene_ = make_image(extent, usage);
         }
-        return scene_.view;
+        if (quality_.samples == 1)
+            return scene_.view;
+        if (scene_samples_.extent != extent || scene_sample_count_ != quality_.samples)
+        {
+            vkDeviceWaitIdle(c_->device);
+            release(scene_samples_);
+            scene_samples_ = make_image(extent, usage, quality_.samples);
+            scene_sample_count_ = quality_.samples;
+        }
+        return scene_samples_.view;
     }
-    // The scene is cleared, so its contents are dropped; the previous frame's gamma pass reads first.
+    // The scene is cleared, so its contents are dropped; the previous frame's passes read first.
     void begin_scene(VkCommandBuffer cmd)
     {
-        transition(cmd, scene_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        transition(cmd, quality_.samples > 1 ? scene_samples_.image : scene_.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     }
     // Ends the scene's rendering and writes it through the ramp into `destination` (colour
     // attachment layout). The slot's fence has been waited for: its ramp and set are free.
     void end_scene(VkCommandBuffer cmd, std::uint32_t slot, VkImageView destination, const SdrGammaRamp &ramp)
     {
         vkCmdEndRendering(cmd);
+        const VkExtent2D extent{scene_.extent.width, scene_.extent.height};
+        // D3D's clip orientation, as the polygon pass.
+        const VkViewport viewport{0.0f, float(extent.height), float(extent.width), -float(extent.height), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, extent};
+        const auto fullscreen = [&](VkImageView target, VkPipeline pipeline, VkPipelineLayout layout, VkDescriptorSet set,
+                                    const void *constants, std::uint32_t bytes) {
+            auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
+            color.imageView = target;
+            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // every pixel is written
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            auto info = vk<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
+            info.renderArea = {{0, 0}, extent};
+            info.layerCount = 1;
+            info.colorAttachmentCount = 1;
+            info.pColorAttachments = &color;
+            vkCmdBeginRendering(cmd, &info);
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, bytes, constants);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRendering(cmd);
+        };
+        if (quality_.samples > 1)
+        {
+            // R27: every pixel of the MSAA image, averaged in linear light, into the scene image.
+            transition(cmd, scene_samples_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            transition(cmd, scene_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            const VkDescriptorImageInfo samples_image{VK_NULL_HANDLE, scene_samples_.view,
+                                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            auto write = vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+            write.dstSet = resolve_sets_[slot];
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            write.pImageInfo = &samples_image;
+            vkUpdateDescriptorSets(c_->device, 1, &write, 0, nullptr);
+            const std::array<std::uint32_t, 8> count{quality_.samples};
+            fullscreen(scene_.view, resolve_, resolve_layout_, resolve_sets_[slot], count.data(), 32);
+        }
         transition(cmd, scene_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -1390,9 +1536,11 @@ class SurfaceStore
         check(vmaFlushAllocation(allocator_, gamma.allocation, 0, ramp_bytes), "vmaFlushAllocation (gamma)");
         const VkDescriptorImageInfo image{VK_NULL_HANDLE, scene_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorBufferInfo buffer{gamma.buffer, 0, ramp_bytes};
-        VkWriteDescriptorSet writes[2]{vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
+        const VkDescriptorImageInfo clamp{bilinear_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        VkWriteDescriptorSet writes[3]{vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
+                                       vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET),
                                        vk<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)};
-        writes[0].dstSet = writes[1].dstSet = gamma.set;
+        writes[0].dstSet = writes[1].dstSet = writes[2].dstSet = gamma.set;
         writes[0].dstBinding = 0;
         writes[0].descriptorCount = 1;
         writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -1401,28 +1549,20 @@ class SurfaceStore
         writes[1].descriptorCount = 1;
         writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[1].pBufferInfo = &buffer;
-        vkUpdateDescriptorSets(c_->device, 2, writes, 0, nullptr);
-        auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
-        color.imageView = destination;
-        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // every pixel is written
-        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        const VkExtent2D extent{scene_.extent.width, scene_.extent.height};
-        auto info = vk<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
-        info.renderArea = {{0, 0}, extent};
-        info.layerCount = 1;
-        info.colorAttachmentCount = 1;
-        info.pColorAttachments = &color;
-        vkCmdBeginRendering(cmd, &info);
-        // D3D's clip orientation, as the polygon pass.
-        const VkViewport viewport{0.0f, float(extent.height), float(extent.width), -float(extent.height), 0.0f, 1.0f};
-        const VkRect2D scissor{{0, 0}, extent};
-        vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &gamma.set, 0, nullptr);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        vkCmdEndRendering(cmd);
+        writes[2].dstBinding = 2;
+        writes[2].descriptorCount = 1;
+        writes[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        writes[2].pImageInfo = &clamp;
+        vkUpdateDescriptorSets(c_->device, 3, writes, 0, nullptr);
+        // The Frame cbuffer: the pixel size, and for the dithered store each channel's full scale
+        // (the top ramp entry within 65025..65535, as SdrGammaD3D12::prepare).
+        std::array<float, 8> frame{1.0f / float(extent.width), 1.0f / float(extent.height), 0.0f, 0.0f, 65535.0f,
+                                   65535.0f,                   65535.0f,                    1.0f};
+        if (quality_.smooth_gradients)
+            for (unsigned channel = 0; channel < 3; ++channel)
+                frame[4 + channel] = float(std::clamp<unsigned>(ramp[channel * 256 + 255], 65025u, 65535u));
+        fullscreen(destination, gamma_[(quality_.fxaa ? 1u : 0u) + (quality_.smooth_gradients ? 2u : 0u)], layout_,
+                   gamma.set, frame.data(), 32);
     }
 };
 // A destination's way into and out of a frame: the copy to the screen may still read the surface.
@@ -1586,6 +1726,12 @@ class OffscreenBackend final : public IOffscreenRenderBackend
             throw VulkanError("draw outside a frame");
         renderer_.draw(frames_.commands[0], 0, {extent_.width, extent_.height}, plan, canvas, texture, quality);
     }
+    std::uint32_t apply_quality(const RenderQuality &quality) override
+    {
+        if (recording_)
+            throw VulkanError("apply_quality inside a frame");
+        return surfaces_.apply_quality(quality);
+    }
     RenderExtent display_extent() const override
     {
         return extent_;
@@ -1611,7 +1757,7 @@ class OffscreenBackend final : public IOffscreenRenderBackend
         require_target(target);
         const auto scene = surfaces_.scene_view(target);
         const VkExtent2D extent{target.width, target.height};
-        const auto depth = renderer_.depth_view(extent);
+        const auto depth = renderer_.depth_view(extent, surfaces_.samples());
         check(vkWaitForFences(c_.device, 1, &frames_.fences[0], VK_TRUE, UINT64_MAX), "vkWaitForFences");
         check(vkResetFences(c_.device, 1, &frames_.fences[0]), "vkResetFences");
         auto cmd = frames_.begin(0);
@@ -1986,6 +2132,12 @@ class WindowBackend final : public IRenderBackend
             throw VulkanError("draw outside a frame");
         renderer_.draw(frames_.commands[frame_], frame_, frame_extent_, plan, canvas, texture, quality);
     }
+    std::uint32_t apply_quality(const RenderQuality &quality) override
+    {
+        if (recording_)
+            throw VulkanError("apply_quality inside a frame");
+        return surfaces_.apply_quality(quality);
+    }
     void set_vsync(bool enabled) override
     {
         if (enabled == vsync_)
@@ -2030,7 +2182,7 @@ class WindowBackend final : public IRenderBackend
         }
         const auto scene = surfaces_.scene_view(target);
         frame_extent_ = {target.width, target.height};
-        const auto depth = renderer_.depth_view(frame_extent_);
+        const auto depth = renderer_.depth_view(frame_extent_, surfaces_.samples());
         check(vkResetFences(c_.device, 1, &frames_.fences[frame_]), "vkResetFences");
         auto cmd = frames_.begin(frame_);
         if (destination)

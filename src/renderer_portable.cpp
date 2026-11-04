@@ -19,7 +19,7 @@
 // leaves the roles alone. Identities are submission counters, as the D3D12 fence values.
 //
 // Not here (renderer.cpp's other functions stay undeclared in the link): the inspection viewer
-// (load, draw, draw_scene), R19 GPU insertions and R33 re-projection, MSAA, FXAA and bloom,
+// (load, draw, draw_scene), R19 GPU insertions and R33 re-projection, bloom,
 // exclusive fullscreen, and frame capture. Everything else that the host calls is below.
 namespace sgn
 {
@@ -136,8 +136,18 @@ struct Renderer::Impl
         quality.texture_edge_fix = graphics.texture_edge_fix;
         quality.high_precision_textures = graphics.high_precision_textures;
         quality.texture_sharpness = std::clamp<std::int32_t>(graphics.texture_sharpness, -3, 3);
+        quality.alpha_to_coverage = graphics.alpha_to_coverage;
+        quality.smooth_magnification = graphics.smooth_magnification;
         options.vsync = graphics.vsync;
         backend->set_vsync(graphics.vsync);
+        telemetry.samples = backend->apply_quality(
+            {graphics.msaa_samples, graphics.post_anti_aliasing == host_graphics::PostAntiAliasing::fxaa,
+             graphics.smooth_gradients});
+        telemetry.fxaa_active = graphics.post_anti_aliasing == host_graphics::PostAntiAliasing::fxaa;
+        telemetry.smooth_gradients_active = graphics.smooth_gradients;
+        telemetry.alpha_to_coverage_active = quality.alpha_to_coverage && telemetry.samples > 1;
+        telemetry.smooth_magnification_active = quality.smooth_magnification;
+        telemetry.linear_resolve_active = telemetry.samples > 1;
         telemetry.graphics_revision = revision;
         telemetry.mipmaps_active = quality.generate_mipmaps;
         telemetry.texture_edge_fix_active = quality.texture_edge_fix;

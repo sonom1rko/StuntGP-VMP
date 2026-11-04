@@ -178,6 +178,10 @@ class Counting final : public render::IOffscreenRenderBackend
         frame_ = false;
         real_->end_gamma_frame(r);
     }
+    std::uint32_t apply_quality(const render::RenderQuality &q) override
+    {
+        return real_->apply_quality(q);
+    }
     bool present_surface(render::RenderSurface s) override
     {
         return real_->present_surface(s);

@@ -1,4 +1,5 @@
 #include "sgn/render/vulkan_backend.hpp"
+#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <iostream>
@@ -316,6 +317,173 @@ int main()
             expect(image, 16, 16, {0, 0, 255, 255}, "the capture moved by the offset");
             expect(image, 47, 16, {0, 0, 255, 255}, "end of the moved capture");
             expect(image, 48, 16, {0, 0, 0, 255}, "after the moved capture");
+        }
+        // MSAA: an edge inside a pixel is covered in part; flat areas stay exact. The resolve is the R27
+        // linear-light mean: half white over black is 188, not 128.
+        auto triangle = [&](std::uint32_t colour) {
+            CapturedPolygonFrame frame;
+            CapturedPolygonDraw d;
+            d.type = 4;
+            d.fvf = 0x2c4;
+            d.flags = 0x1c;
+            d.viewport.full_width = d.viewport.full_height = std::int32_t(size);
+            d.vertices = {vertex(-0.5f, -0.5f, colour, 0.5f), vertex(31.5f, -0.5f, colour, 0.5f),
+                          vertex(-0.5f, 31.5f, colour, 0.5f)};
+            frame.commands.emplace_back(std::move(d));
+            return frame;
+        };
+        {
+            const auto frame = triangle(white);
+            require(backend->apply_quality({1, false, false}) == 1, "one sample");
+            auto image = screen.frame({plan(frame, size, size, state)}, identity);
+            int partial = 0;
+            for (std::uint32_t i = 0; i < size; ++i)
+                for (std::uint32_t j = 0; j < size; ++j)
+                    partial += image.at(i, j)[0] != 0 && image.at(i, j)[0] != 255;
+            require(partial == 0, "one sample: every pixel in or out");
+            const auto samples = backend->apply_quality({4, false, false});
+            require(samples == 4, "four samples: " + std::to_string(samples));
+            image = screen.frame({plan(frame, size, size, state)}, identity);
+            int edge = 0, linear = 0;
+            for (std::uint32_t i = 0; i < size; ++i)
+                for (std::uint32_t j = 0; j < size; ++j)
+                {
+                    const auto v = image.at(i, j)[0];
+                    edge += v != 0 && v != 255;
+                    linear += v >= 186 && v <= 190; // two of four samples
+                }
+            require(edge >= 16, "four samples: the edge is smoothed, " + std::to_string(edge) + " pixels");
+            require(linear > 0, "the resolve averages in linear light");
+            expect(image, 4, 4, {255, 255, 255, 255}, "inside stays exact");
+            expect(image, 28, 28, {0, 0, 0, 255}, "outside stays exact");
+            // A sample count the device lacks comes down; surfaces and frames keep working.
+            require(backend->apply_quality({8, false, false}) <= 8, "eight samples at most");
+            const auto surface = backend->create_surface({size, size});
+            require(backend->begin_gamma_frame(surface, {size, size}), "MSAA into a surface");
+            backend->draw(plan(frame, size, size, state), no_texture, {});
+            backend->end_gamma_frame(identity);
+            expect(screen.shown(surface), 4, 4, {255, 255, 255, 255}, "MSAA surface");
+            backend->destroy_surface(surface);
+            require(backend->apply_quality({3, false, false}) == 2, "three samples come down to two");
+            image = screen.frame({plan(frame, size, size, state)}, identity);
+            expect(image, 4, 4, {255, 255, 255, 255}, "two samples");
+        }
+        // Alpha-to-coverage: an alpha-tested draw under MSAA keeps partial coverage at the threshold.
+        {
+            auto tested = state;
+            tested.render[15] = 1; // alpha test on
+            tested.render[24] = 124; // the threshold lands at the middle of pixel 15
+            tested.render[25] = 7; // GREATEREQUAL
+            CapturedPolygonFrame frame;
+            CapturedPolygonDraw d;
+            d.type = 5;
+            d.fvf = 0x2c4;
+            d.flags = 0x1c;
+            d.viewport.full_width = d.viewport.full_height = std::int32_t(size);
+            // Alpha runs from 0 on the left to 255 on the right.
+            d.vertices = {vertex(-0.5f, -0.5f, 0x00FFFFFFu, 0.5f), vertex(31.5f, -0.5f, 0xFFFFFFFFu, 0.5f),
+                          vertex(-0.5f, 31.5f, 0x00FFFFFFu, 0.5f), vertex(31.5f, 31.5f, 0xFFFFFFFFu, 0.5f)};
+            frame.commands.emplace_back(std::move(d));
+            const auto p = plan(frame, size, size, tested);
+            const auto middle_values = [&](bool coverage) {
+                PolygonRasterQuality quality;
+                quality.alpha_to_coverage = coverage;
+                require(backend->begin_gamma_frame(0, {size, size}), "coverage frame");
+                backend->draw(p, no_texture, quality);
+                backend->end_gamma_frame(identity);
+                const Pixels image{backend->read_back(), backend->read_back_extent().width};
+                int partial = 0;
+                for (std::uint32_t x = 0; x < size; ++x)
+                    partial += image.at(x, 16)[0] != 0 && image.at(x, 16)[0] != 255;
+                return partial;
+            };
+            require(backend->apply_quality({4, false, false}) == 4, "four samples");
+            require(middle_values(false) == 0, "discard: a hard edge");
+            require(middle_values(true) > 0, "coverage: a soft edge");
+            require(backend->apply_quality({1, false, false}) == 1, "one sample");
+            require(middle_values(true) == 0, "no coverage without MSAA");
+        }
+        // FXAA softens an aliased edge after the frame and leaves flat colour alone.
+        {
+            const auto frame = triangle(white);
+            require(backend->apply_quality({1, true, false}) == 1, "FXAA");
+            const auto image = screen.frame({plan(frame, size, size, state)}, identity);
+            int partial = 0;
+            for (std::uint32_t i = 0; i < size; ++i)
+                for (std::uint32_t j = 0; j < size; ++j)
+                    partial += image.at(i, j)[0] != 0 && image.at(i, j)[0] != 255;
+            require(partial >= 16, "FXAA blends the edge: " + std::to_string(partial));
+            expect(image, 4, 4, {255, 255, 255, 255}, "FXAA keeps flat colour");
+            // The ramp is the same exact lookup after FXAA.
+            const auto dark = screen.frame({plan(rectangle(size, size, 0, 0, 32, 32, 0xFF404040u), size, size, state)},
+                                           ramp_of(10, 20, -30));
+            expect(dark, 16, 16, {0x4A, 0x54, 0x22, 255}, "FXAA then the ramp");
+        }
+        // Smooth gradients (R27): the game's neutral ramp reaches white; exact codes never move; the
+        // store dithers values between codes with a fixed pattern.
+        {
+            SdrGammaRamp neutral{};
+            for (std::size_t i = 0; i < neutral.size(); ++i)
+                neutral[i] = std::uint16_t((i % 256) * 255);
+            require(backend->apply_quality({1, false, false}) == 1, "plain");
+            auto image = screen.frame({plan(rectangle(size, size, 0, 0, 32, 32, white), size, size, state)}, neutral);
+            expect(image, 16, 16, {253, 253, 253, 255}, "the neutral game ramp stops at 253 without the fix");
+            require(backend->apply_quality({1, false, true}) == 1, "dither");
+            image = screen.frame({plan(rectangle(size, size, 0, 0, 32, 32, white), size, size, state)}, neutral);
+            expect(image, 16, 16, {255, 255, 255, 255}, "the neutral game ramp reaches white");
+            image = screen.frame({plan(rectangle(size, size, 0, 0, 32, 32, 0xFF407FC0u), size, size, state)}, identity);
+            expect(image, 16, 16, {0x40, 0x7F, 0xC0, 255}, "an exact code stays exact");
+            auto between = identity;
+            for (std::size_t i = 0; i < 256; ++i)
+                between[i] = std::uint16_t(std::min<unsigned>(unsigned(i) * 257 + 128, 65535));
+            image = screen.frame({plan(rectangle(size, size, 0, 0, 32, 32, 0xFF404040u), size, size, state)}, between);
+            int low = 0, high = 0;
+            for (std::uint32_t i = 0; i < size; ++i)
+                for (std::uint32_t j = 0; j < size; ++j)
+                    (image.at(i, j)[0] == 0x40 ? low : high) += 1;
+            require(low > 200 && high > 200, "half a code dithers: " + std::to_string(low) + "/" + std::to_string(high));
+            require(backend->apply_quality({1, true, true}) == 1, "FXAA and dither together");
+            image = screen.frame({plan(rectangle(size, size, 0, 0, 32, 32, white), size, size, state)}, neutral);
+            expect(image, 16, 16, {255, 255, 255, 255}, "both together");
+            (void)backend->apply_quality({1, false, false});
+        }
+        // Smooth magnification takes the bicubic variant only for textured, non screen-flat draws.
+        {
+            const std::vector<std::uint16_t> texels{0x8000, 0xFFFF, 0xFFFF, 0x8000};
+            const auto texture = backend->upload_texture(2, 2, texels, {});
+            auto textured = state;
+            textured.stage[0][1] = 2; // COLOROP select arg1
+            textured.stage[0][2] = 2; // texture
+            textured.stage[0][16] = textured.stage[0][17] = 2; // LINEAR
+            textured.texture[0] = 3;
+            CapturedPolygonFrame frame;
+            CapturedPolygonDraw d;
+            d.type = 5;
+            d.fvf = 0x2c4;
+            d.flags = 0x1c;
+            d.viewport.full_width = d.viewport.full_height = std::int32_t(size);
+            auto corner = [&](float x, float y, float rhw, float u, float v) {
+                auto out = vertex(x, y, white, 0.5f);
+                out.words[3] = f(rhw);
+                out.words[6] = out.words[8] = f(u);
+                out.words[7] = out.words[9] = f(v);
+                return out;
+            };
+            d.vertices = {corner(-0.5f, -0.5f, 1.0f, 0, 0), corner(31.5f, -0.5f, 1.01f, 1, 0),
+                          corner(-0.5f, 31.5f, 1.0f, 0, 1), corner(31.5f, 31.5f, 1.01f, 1, 1)};
+            frame.commands.emplace_back(std::move(d));
+            const PolygonFrameTarget target{size, size, float(size), float(size), false, false};
+            const auto p = plan_polygon_frame(frame, textured, target, [](std::uint32_t) {});
+            const auto render = [&](bool smooth) {
+                PolygonRasterQuality quality;
+                quality.smooth_magnification = smooth;
+                require(backend->begin_gamma_frame(0, {size, size}), "magnified frame");
+                backend->draw(p, [&](std::uint32_t) { return texture; }, quality);
+                backend->end_gamma_frame(identity);
+                return backend->read_back();
+            };
+            require(render(false) != render(true), "the bicubic variant changes a magnified texture");
+            backend->destroy_texture(texture);
         }
         // Misuse.
         {
