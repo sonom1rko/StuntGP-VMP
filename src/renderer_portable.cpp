@@ -136,6 +136,7 @@ struct Renderer::Impl
         quality.high_precision_textures = graphics.high_precision_textures;
         quality.texture_sharpness = std::clamp<std::int32_t>(graphics.texture_sharpness, -3, 3);
         options.vsync = graphics.vsync;
+        backend->set_vsync(graphics.vsync);
         telemetry.graphics_revision = revision;
         telemetry.mipmaps_active = quality.generate_mipmaps;
         telemetry.texture_edge_fix_active = quality.texture_edge_fix;
@@ -159,6 +160,10 @@ struct Renderer::Impl
         owner_of->retirement = retirement;
         return PolygonGpuResource(std::shared_ptr<void>(std::move(owner_of)));
     }
+    static void note_replacement(const PolygonTextureProfile &profile) noexcept
+    {
+        host_texture_processing::note_replacement_shape({profile.edge_fix, profile.high_precision, profile.mipmaps});
+    }
     PolygonTextureProfile polygon_texture_profile()
     {
         apply_host_graphics();
@@ -172,6 +177,11 @@ struct Renderer::Impl
             static_cast<std::uint8_t>(options.host_graphics && graphics.sharp_hud
                                           ? host_texture_upscale::factor_for_output(telemetry.width, telemetry.height)
                                           : 1u);
+        // R32 perf-swap: a generated identity from this snapshot (the usual 430D40 destination) has
+        // this profile without high precision; noted here, the first race load prewarms its swaps.
+        auto generated = profile;
+        generated.high_precision = false;
+        note_replacement(generated);
         return profile;
     }
     PolygonGpuTexture upload(std::uint32_t token, std::uint32_t width, std::uint32_t height,
@@ -580,9 +590,9 @@ void Renderer::retire_polygon_texture(PolygonGpuResource) noexcept
 {
     // Dropping this owner queues the texture; it is destroyed at the next safe point.
 }
-void Renderer::note_polygon_replacement_profile(const PolygonTextureProfile &) noexcept
+void Renderer::note_polygon_replacement_profile(const PolygonTextureProfile &profile) noexcept
 {
-    // Prewarming replacement levels (R32) is an optimisation of the D3D12 upload path.
+    Impl::note_replacement(profile);
 }
 bool Renderer::exclusive_fullscreen_supported() const noexcept
 {
@@ -602,7 +612,8 @@ bool Renderer::exclusive_fullscreen()
 }
 void Renderer::vsync(bool enabled)
 {
-    impl_->options.vsync = enabled; // the swapchain is FIFO for now
+    impl_->options.vsync = enabled;
+    impl_->backend->set_vsync(enabled);
 }
 HANDLE Renderer::frame_event() const
 {

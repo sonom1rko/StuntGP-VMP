@@ -109,16 +109,84 @@ struct App
             return 0;
         if (source_callbacks_retired && native.id != platform::WM_DESTROY)
             return binding->platform.default_window_proc(native);
-        if (native.id == platform::WM_SIZE && renderer)
-        {
-            const auto [width, height] = platform::window_client_extent(native.window);
-            renderer->resize(static_cast<unsigned>(width), static_cast<unsigned>(height));
-        }
+        // A new size reaches the renderer as on Windows: 44E9D0's idle sees the client extent differ,
+        // resizes and restores the surface images.
         const auto copy = *binding; // references, never word copies
-        return copy.application ? copy.application->dispatch_window_message(native, *copy.navigation,
-                                                                            copy.words.active_61c374,
-                                                                            copy.words.mode_61c364, copy.platform)
-                                : retail::source_window_proc_44e6d0(native, copy.words, copy.surfaces, copy.platform);
+        const auto result =
+            copy.application ? copy.application->dispatch_window_message(native, *copy.navigation,
+                                                                         copy.words.active_61c374,
+                                                                         copy.words.mode_61c364, copy.platform)
+                             : retail::source_window_proc_44e6d0(native, copy.words, copy.surfaces, copy.platform);
+        if (native.id == platform::WM_DESTROY)
+            window = nullptr; // WM_NCDESTROY of main.cpp: final shutdown finds no window left to destroy
+        return result;
+    }
+};
+
+// NEW HOST (R24) display modes on SDL, at main.cpp's safe point: before every PeekMessage of 44EA60,
+// outside a source frame. Borderless and exclusive are both the desktop-sized fullscreen window here;
+// Alt+Enter is Controller::toggle. Size changes then follow the path of any resize.
+class DisplayModeMessages final : public retail::SourceApplicationMessages
+{
+    retail::SourceApplicationMessages &native_;
+    SDL_Window *window_;
+    const SourceMenuPresentationBackend &presentation_;
+    host_graphics::DisplayMode last_fullscreen_{host_graphics::DisplayMode::borderless};
+    std::uint64_t revision_seen_{~std::uint64_t{0}};
+    bool toggle_held_{};
+
+    void poll()
+    {
+        const auto *keys = SDL_GetKeyboardState(nullptr);
+        const bool toggle = (SDL_GetModState() & SDL_KMOD_ALT) != 0 && keys[SDL_SCANCODE_RETURN];
+        if (toggle && !toggle_held_)
+        {
+            auto settings = host_graphics::current();
+            if (settings.display_mode != host_graphics::DisplayMode::windowed)
+            {
+                last_fullscreen_ = settings.display_mode;
+                settings.display_mode = host_graphics::DisplayMode::windowed;
+            }
+            else
+                settings.display_mode = last_fullscreen_;
+            host_graphics::set(settings); // session value; the menus decide what is saved
+        }
+        toggle_held_ = toggle;
+        const auto revision = host_graphics::revision();
+        if (revision == revision_seen_)
+            return;
+        revision_seen_ = revision;
+        (void)SDL_SetWindowFullscreen(window_,
+                                      host_graphics::current().display_mode != host_graphics::DisplayMode::windowed);
+    }
+
+  public:
+    DisplayModeMessages(retail::SourceApplicationMessages &native, SDL_Window *window,
+                        const SourceMenuPresentationBackend &presentation) noexcept
+        : native_(native), window_(window), presentation_(presentation)
+    {
+    }
+    bool peek_removed() override
+    {
+        if (!presentation_.source_frame_active())
+            poll();
+        return native_.peek_removed();
+    }
+    std::uint32_t message_id() const override
+    {
+        return native_.message_id();
+    }
+    std::uint32_t source_wparam() const override
+    {
+        return native_.source_wparam();
+    }
+    void translate() override
+    {
+        native_.translate();
+    }
+    void dispatch() override
+    {
+        native_.dispatch();
     }
 };
 
@@ -217,24 +285,14 @@ std::filesystem::path find_root()
     }
     throw std::runtime_error("data/retail/wads not found: set SGN_GAME_ROOT to the game folder");
 }
-// configure_source_menu_graphics of main.cpp. What this renderer does not have yet stays off for
-// the session and the settings file keeps its values.
+// configure_source_menu_graphics of main.cpp. The settings stay as the player chose them, also the
+// ones this renderer does not have yet (it ignores those).
 void configure_graphics(App &app)
 {
     const auto path = host_graphics::default_path(app.root);
     if (!host_graphics::load(path))
         host_graphics_menu::report(app.root, "settings file " + path.string() + " is unreadable; defaults are used");
-    const auto persisted = host_graphics::current();
-    auto session = persisted;
-    session.interpolation = false;
-    session.post_anti_aliasing = host_graphics::PostAntiAliasing::off;
-    session.bloom = false;
-    session.msaa_samples = 1;
-    session.alpha_to_coverage = false;
-    host_graphics_menu::SessionOverrides overrides;
-    overrides.interpolation = true;
-    host_graphics::set(session);
-    host_graphics_menu::begin_session(app.root, persisted, overrides);
+    host_graphics_menu::begin_session(app.root, host_graphics::current(), {});
     const auto effective = host_graphics::current();
     host_wide::set_original_4x3(effective.original_4x3);
     app.render_options.vsync = effective.vsync;
@@ -269,7 +327,8 @@ void record_failure(const std::filesystem::path &path, const char *phase, const 
     { // Logging cannot replace the retained source outcome.
     }
 }
-int run_source_menu(App &app, platform::SdlWindowMessageLoop &loop, const retail::SourceApplicationEntryArguments &arguments)
+int run_source_menu(App &app, platform::SdlWindow &window, platform::SdlWindowMessageLoop &loop,
+                    const retail::SourceApplicationEntryArguments &arguments)
 {
     auto &core = *app.source_application_core;
     retail::NativeSourceMenuCrt crt(app.source_application_literals.reference(), core.platform());
@@ -284,8 +343,9 @@ int run_source_menu(App &app, platform::SdlWindowMessageLoop &loop, const retail
     const auto paced_words = core.window_words();
     host_presentation::InterpolatingPresenter presenter(core.frontend(), core.presentation(), app.renderer, core.counter(),
                                                         host_presentation::presenter_options(false));
+    DisplayModeMessages display_messages(native_messages, window.native(), core.presentation());
     retail::SourceHostPacedMessages messages(
-        native_messages,
+        display_messages,
         retail::SourceHostPacingWorld{paced_world.scene_mode, paced_world.tick_clock,
                                       paced_world.source_scheduler.fixed_mode_a,
                                       paced_world.source_scheduler.fixed_mode_b, paced_words.active_61c374,
@@ -404,7 +464,7 @@ int main(int argc, char **argv)
                 return std::intptr_t{};
             }
         });
-        const auto result = run_source_menu(app, loop,
+        const auto result = run_source_menu(app, window, loop,
                                             {reinterpret_cast<std::uintptr_t>(instance), 0, 1, command_line.c_str()});
         app.rethrow_window_failure();
         app.binding.reset();

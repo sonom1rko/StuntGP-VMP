@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include "sgn/contact_cast.hpp"
 #include "sgn/vehicle_presentation.hpp"
 namespace sgn::retail
@@ -11,8 +12,12 @@ struct VehicleShadowState
 struct VehicleShadowLighting
 {
     const std::uint32_t &active_light_count; // 62452C, actual42D9B0 current-view count
-    const contact::Vector4 &position;        // selected PMD light589E04 +10, no duplicated owner
+    // Selected PMD light589E04 +10, by value: a source allocation yields its record as a copy, which a
+    // reference here would outlive (the light position of every shadow was then stack garbage).
+    contact::Vector4 position;
 };
+static_assert(!std::is_reference_v<decltype(VehicleShadowLighting::position)>,
+              "a source allocation yields the light record as a copy");
 // Shadow availability comes from the existing model-resource handle, never a
 // second shadow model. Both query scratch and the contact workspace are shared.
 void update_vehicle_shadow(const VehicleState &, VehiclePresentationState &, VehicleShadowState &,

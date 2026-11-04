@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -411,6 +412,54 @@ class TextureStore
     std::map<RenderTexture, Texture> textures_;
     RenderTexture next_{1};
     std::vector<std::pair<PolygonSamplerDesc, VkSampler>> samplers_;
+    // Work on its way through the queue. Nothing waits for it: an upload's staging and a destroyed
+    // texture live until the entry's fence, which was submitted after everything that uses them.
+    // Queue order puts an upload before every later frame, as the D3D12 upload path does (R32).
+    struct InFlight
+    {
+        VkFence fence{};
+        VkCommandBuffer command{};
+        std::unique_ptr<Staging> staging;
+        std::optional<Texture> retired;
+    };
+    std::deque<InFlight> in_flight_;
+    std::vector<std::pair<VkFence, VkCommandBuffer>> idle_;
+
+    std::pair<VkFence, VkCommandBuffer> take_slot()
+    {
+        reap();
+        if (!idle_.empty())
+        {
+            const auto slot = idle_.back();
+            idle_.pop_back();
+            check(vkResetFences(c_->device, 1, &slot.first), "vkResetFences");
+            return slot;
+        }
+        auto fence_info = vk<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+        VkFence fence{};
+        check(vkCreateFence(c_->device, &fence_info, nullptr, &fence), "vkCreateFence");
+        auto alloc = vk<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+        alloc.commandPool = pool_;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc.commandBufferCount = 1;
+        VkCommandBuffer command{};
+        check(vkAllocateCommandBuffers(c_->device, &alloc, &command), "vkAllocateCommandBuffers");
+        return {fence, command};
+    }
+    // Entries retire in queue order: the first unfinished one ends the walk.
+    void reap()
+    {
+        while (!in_flight_.empty() && vkGetFenceStatus(c_->device, in_flight_.front().fence) == VK_SUCCESS)
+            retire_front();
+    }
+    void retire_front()
+    {
+        auto &entry = in_flight_.front();
+        if (entry.retired)
+            release(*entry.retired);
+        idle_.emplace_back(entry.fence, entry.command);
+        in_flight_.pop_front();
+    }
 
     void staging(Staging &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VmaAllocationCreateFlags access)
     {
@@ -483,6 +532,14 @@ class TextureStore
     {
         if (!c_)
             return;
+        while (!in_flight_.empty())
+        {
+            check(vkWaitForFences(c_->device, 1, &in_flight_.front().fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+            retire_front();
+        }
+        for (auto [fence, command] : idle_)
+            vkDestroyFence(c_->device, fence, nullptr);
+        idle_.clear();
         for (auto &[id, texture] : textures_)
             release(texture);
         textures_.clear();
@@ -527,7 +584,8 @@ class TextureStore
             region.imageExtent = {w, h, 1};
             bytes += (VkDeviceSize(w) * h * texel + 3) & ~VkDeviceSize(3); // offsets stay texel aligned
         }
-        Staging source;
+        auto owned_source = std::make_unique<Staging>();
+        auto &source = *owned_source;
         staging(source, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
         for (std::uint32_t level = 0; level < levels; ++level)
         {
@@ -559,7 +617,11 @@ class TextureStore
         try
         {
             texture.view = make_view(c_->device, texture.image, format, levels);
-            auto cmd = begin();
+            const auto [slot_fence, cmd] = take_slot();
+            check(vkResetCommandBuffer(cmd, 0), "vkResetCommandBuffer");
+            auto begin_info = vk<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+            begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(cmd, &begin_info), "vkBeginCommandBuffer");
             transition(cmd, texture.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, levels);
             vkCmdCopyBufferToImage(cmd, source.buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels,
@@ -567,7 +629,9 @@ class TextureStore
             transition(cmd, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, levels);
-            finish();
+            check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+            submit(*c_, cmd, slot_fence, VK_NULL_HANDLE, 0, VK_NULL_HANDLE);
+            in_flight_.push_back({slot_fence, cmd, std::move(owned_source), std::nullopt});
         }
         catch (...)
         {
@@ -584,9 +648,11 @@ class TextureStore
     }
     void destroy_texture(RenderTexture id)
     {
-        auto &texture = const_cast<Texture &>(find(id));
-        vkDeviceWaitIdle(c_->device); // a frame in flight may still sample it
-        release(texture);
+        const auto texture = find(id);
+        // A frame in flight may still sample it: the fence comes after that frame on the queue.
+        const auto [fence, command] = take_slot();
+        check(vkQueueSubmit2(c_->queue, 0, nullptr, fence), "vkQueueSubmit2");
+        in_flight_.push_back({fence, command, nullptr, texture});
         textures_.erase(id);
     }
     std::vector<std::uint8_t> read(RenderTexture id, std::uint32_t level)
@@ -1670,6 +1736,7 @@ class WindowBackend final : public IRenderBackend
     VkSwapchainKHR swapchain_{};
     VkFormat format_{};
     VkExtent2D extent_{}, frame_extent_{};
+    bool vsync_{true};
     std::vector<VkImage> images_;
     std::vector<VkImageView> views_;
     std::vector<VkSemaphore> finished_; // one per swapchain image: presentation may still use it
@@ -1732,7 +1799,7 @@ class WindowBackend final : public IRenderBackend
                                   ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                                   : VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha &
                                                                 -caps.supportedCompositeAlpha);
-        info.presentMode = VK_PRESENT_MODE_FIFO_KHR; // vertical sync; every implementation offers it
+        info.presentMode = present_mode();
         info.clipped = VK_TRUE;
         info.oldSwapchain = swapchain_;
         VkSwapchainKHR created{};
@@ -1752,6 +1819,21 @@ class WindowBackend final : public IRenderBackend
             finished_.emplace_back();
             check(vkCreateSemaphore(c_.device, &semaphore, nullptr, &finished_.back()), "vkCreateSemaphore");
         }
+    }
+    // FIFO is vertical sync and every implementation offers it. Without vsync: no waiting for the
+    // display if the surface can, else the latest frame at each refresh.
+    VkPresentModeKHR present_mode() const
+    {
+        if (vsync_)
+            return VK_PRESENT_MODE_FIFO_KHR;
+        std::uint32_t count = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(c_.physical, surface_, &count, nullptr);
+        std::vector<VkPresentModeKHR> modes(count);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(c_.physical, surface_, &count, modes.data());
+        for (const auto wanted : {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR})
+            if (std::find(modes.begin(), modes.end(), wanted) != modes.end())
+                return wanted;
+        return VK_PRESENT_MODE_FIFO_KHR;
     }
     void recreate(RenderExtent wanted)
     {
@@ -1897,6 +1979,13 @@ class WindowBackend final : public IRenderBackend
         if (!recording_)
             throw VulkanError("draw outside a frame");
         renderer_.draw(frames_.commands[frame_], frame_, frame_extent_, plan, canvas, texture, quality);
+    }
+    void set_vsync(bool enabled) override
+    {
+        if (enabled == vsync_)
+            return;
+        vsync_ = enabled;
+        stale_ = true; // the next frame rebuilds the swapchain with the new present mode
     }
     RenderExtent display_extent() const override
     {

@@ -71,6 +71,10 @@ class IRenderBackend
                                 const std::function<RenderTexture(std::uint32_t token)> &texture,
                                 const PolygonRasterQuality &) = 0;
 
+    // Whether frames wait for the display's refresh; a backend without a display has nothing to do.
+    virtual void set_vsync(bool)
+    {
+    }
     // The size of the display, in pixels: what a frame for the screen must have.
     virtual RenderExtent display_extent() const = 0;
     virtual RenderSurface create_surface(RenderExtent) = 0;

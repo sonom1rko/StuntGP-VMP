@@ -50,7 +50,12 @@ bool post_effects_wanted(Capture &c) noexcept
         const auto settings = host_graphics::current();
         c.settings_revision = revision;
         c.settings_known = true;
+#if defined(_WIN32)
         c.settings_wanted = settings.bloom || settings.post_anti_aliasing == host_graphics::PostAntiAliasing::fxaa;
+#else
+        (void)settings; // no post effects on this renderer yet: no frame carries a marker
+        c.settings_wanted = false;
+#endif
     }
     return c.settings_wanted;
 }

@@ -752,7 +752,7 @@ struct InterpolatingPresenter::Impl
         enabled = options.enabled;
         set_collection_enabled(enabled);
         settings_revision = host_graphics::revision();
-        settings_interpolation = host_graphics::current().interpolation;
+        settings_interpolation = interpolation_setting();
         smooth_effects = host_graphics::current().smooth_effects;
         update_guard();
     }
@@ -849,6 +849,16 @@ struct InterpolatingPresenter::Impl
         motion_next = (motion_next + 1) % guard_history;
         motion_count = std::min(motion_count + 1, guard_history);
     }
+    // Outside Windows the pacer does not present between ticks yet: the setting stays in its file and
+    // the race keeps its own Present.
+    static bool interpolation_setting() noexcept
+    {
+#if defined(_WIN32)
+        return host_graphics::current().interpolation;
+#else
+        return false;
+#endif
+    }
     // NEW HOST (R23): live interpolation setting, applied between source passes.
     void apply_settings()
     {
@@ -861,7 +871,7 @@ struct InterpolatingPresenter::Impl
         if (backend.source_frame_active())
             return;
         settings_revision = revision;
-        const bool wanted = host_graphics::current().interpolation;
+        const bool wanted = interpolation_setting();
         if (wanted == settings_interpolation)
             return;
         settings_interpolation = wanted;
