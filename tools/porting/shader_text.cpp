@@ -1,0 +1,71 @@
+#include "sgn/host_shader_text.hpp"
+#include <fstream>
+#include <iostream>
+#include <string>
+
+// NEW, porting macOS/Linux (Fase 4.7): writes one HLSL variant of host_shader_text.hpp for the build
+// (cmake/platform_sdl3.cmake), which compiles it to SPIR-V and, for Metal, on to MSL. The only change
+// to the D3D12 text is where the per-draw constants live: Vulkan and Metal take them as push
+// constants instead of a root-constant buffer.
+namespace
+{
+using namespace sgn::host_shader_text;
+void replace_once(std::string &text, const std::string &from, const std::string &to)
+{
+    const auto at = text.find(from);
+    if (at == std::string::npos || text.find(from, at + 1) != std::string::npos)
+        throw std::runtime_error("shader text anchor not found: " + from);
+    text.replace(at, from.size(), to);
+}
+std::string polygon_variant(bool coverage, bool smooth)
+{
+    std::string text(polygon);
+    if (coverage)
+        apply_alpha_to_coverage_text(text);
+    if (smooth)
+        apply_smooth_magnification_text(text);
+    replace_once(text, "cbuffer State:register(b0) {", "[[vk::push_constant]] cbuffer State {");
+    return text;
+}
+std::string gamma_variant(bool with_fxaa, bool dither)
+{
+    std::string text = dither ? dithered_text(with_fxaa ? fxaa : gamma, with_fxaa) : std::string(with_fxaa ? fxaa : gamma);
+    const std::string frame = "cbuffer Frame : register(b1) {";
+    if (text.find(frame) != std::string::npos)
+        replace_once(text, frame, "[[vk::push_constant]] cbuffer Frame {");
+    return text;
+}
+std::string resolve_variant()
+{
+    std::string text(linear_resolve);
+    replace_once(text, "cbuffer Resolve : register(b0) {", "[[vk::push_constant]] cbuffer Resolve {");
+    return text;
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    try
+    {
+        if (argc != 3)
+            throw std::runtime_error("usage: shader_text <variant> <output>");
+        const std::string name(argv[1]);
+        const std::string text = name == "polygon"              ? polygon_variant(false, false)
+                                 : name == "polygon_a2c"        ? polygon_variant(true, false)
+                                 : name == "polygon_smooth"     ? polygon_variant(false, true)
+                                 : name == "polygon_a2c_smooth" ? polygon_variant(true, true)
+                                 : name == "gamma"              ? gamma_variant(false, false)
+                                 : name == "gamma_fxaa"         ? gamma_variant(true, false)
+                                 : name == "gamma_dither"       ? gamma_variant(false, true)
+                                 : name == "gamma_fxaa_dither"  ? gamma_variant(true, true)
+                                 : name == "resolve"            ? resolve_variant()
+                                                                : throw std::runtime_error("unknown variant " + name);
+        std::ofstream(argv[2], std::ios::binary) << text;
+        return 0;
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

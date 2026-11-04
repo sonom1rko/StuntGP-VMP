@@ -17,13 +17,19 @@
 #include <optional>
 #include <tuple>
 
-// SPIR-V of the fixed-function shader: the HLSL text of polygon_d3d12.cpp, extracted and compiled
-// by glslang at build time (cmake/platform_sdl3.cmake).
-#include "polygon_ps_spv.h"
-#include "polygon_vs_spv.h"
-// The same for the SDR gamma pass, from sdr_gamma_d3d12.cpp.
-#include "gamma_ps_spv.h"
-#include "gamma_vs_spv.h"
+// SPIR-V of the shaders: the HLSL of host_shader_text.hpp, compiled by glslang at build time
+// (cmake/platform_sdl3.cmake).
+#include "sgn_gamma_fxaa_dither_ps.h"
+#include "sgn_gamma_fxaa_ps.h"
+#include "sgn_gamma_dither_ps.h"
+#include "sgn_gamma_ps.h"
+#include "sgn_gamma_vs.h"
+#include "sgn_polygon_a2c_ps.h"
+#include "sgn_polygon_a2c_smooth_ps.h"
+#include "sgn_polygon_ps.h"
+#include "sgn_polygon_smooth_ps.h"
+#include "sgn_polygon_vs.h"
+#include "sgn_resolve_ps.h"
 
 // NEW, porting macOS/Linux (Fase 4.2): see include/sgn/render/vulkan_backend.hpp.
 namespace sgn::render

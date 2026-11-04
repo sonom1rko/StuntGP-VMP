@@ -123,57 +123,41 @@ if(NOT Vulkan_FOUND)
   message(FATAL_ERROR "Vulkan >= 1.3 non trovato. macOS: brew install molten-vk vulkan-loader vulkan-headers; "
                       "Linux: vedi tools/porting/linux-baseline.Dockerfile.")
 endif()
-# Fase 4.4: one shader source. The fixed-function HLSL text stays in polygon_d3d12.cpp (Windows
-# compiles it at run time); here it is extracted at configure time, its constant buffer becomes
-# Vulkan push constants (the only change), and glslang's HLSL front end compiles it to SPIR-V.
+# Fase 4.4/4.7: one shader source. The HLSL lives in host_shader_text.hpp, shared with the D3D12 code;
+# sgn_shader_text writes each variant and glslang's HLSL front end compiles it to SPIR-V.
 find_program(SGN_GLSLANG NAMES glslangValidator glslang REQUIRED)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/polygon_d3d12.cpp)
-file(READ src/polygon_d3d12.cpp sgn_polygon_source)
-string(FIND "${sgn_polygon_source}" "constexpr char shader[] = R\"(" sgn_shader_begin)
-string(LENGTH "constexpr char shader[] = R\"(" sgn_shader_marker)
-math(EXPR sgn_shader_begin "${sgn_shader_begin} + ${sgn_shader_marker}")
-string(SUBSTRING "${sgn_polygon_source}" ${sgn_shader_begin} -1 sgn_shader_text)
-string(FIND "${sgn_shader_text}" ")\";" sgn_shader_end)
-string(SUBSTRING "${sgn_shader_text}" 0 ${sgn_shader_end} sgn_shader_text)
-string(FIND "${sgn_shader_text}" "cbuffer State:register(b0) {" sgn_shader_cbuffer)
-if(sgn_shader_cbuffer EQUAL -1)
-  message(FATAL_ERROR "polygon_d3d12.cpp: shader text not found or changed")
-endif()
-string(REPLACE "cbuffer State:register(b0) {" "[[vk::push_constant]] cbuffer State {" sgn_shader_text "${sgn_shader_text}")
 set(sgn_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-file(CONFIGURE OUTPUT ${sgn_shader_dir}/polygon.hlsl CONTENT "${sgn_shader_text}" @ONLY)
+file(MAKE_DIRECTORY ${sgn_shader_dir})
+add_executable(sgn_shader_text tools/porting/shader_text.cpp)
+target_link_libraries(sgn_shader_text PRIVATE project_options)
 set(sgn_glslang_flags -V -D --hlsl-iomap --auto-map-locations --hlsl-offsets)
-add_custom_command(OUTPUT ${sgn_shader_dir}/polygon_vs_spv.h
-  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} -e vs -S vert --vn sgn_polygon_vs ${sgn_shader_dir}/polygon.hlsl
-          -o ${sgn_shader_dir}/polygon_vs_spv.h
-  DEPENDS ${sgn_shader_dir}/polygon.hlsl VERBATIM)
-add_custom_command(OUTPUT ${sgn_shader_dir}/polygon_ps_spv.h
-  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} --shift-sampler-binding 2 -e ps -S frag --vn sgn_polygon_ps
-          ${sgn_shader_dir}/polygon.hlsl -o ${sgn_shader_dir}/polygon_ps_spv.h
-  DEPENDS ${sgn_shader_dir}/polygon.hlsl VERBATIM)
-# Fase 4.5: the SDR gamma pass, the same way, from sdr_gamma_d3d12.cpp (its first shader text). The
-# ramp's constant buffer takes binding 1, after the image at binding 0.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/sdr_gamma_d3d12.cpp)
-file(READ src/sdr_gamma_d3d12.cpp sgn_gamma_source)
-string(FIND "${sgn_gamma_source}" "constexpr char shader[] = R\"(" sgn_shader_begin)
-if(sgn_shader_begin EQUAL -1)
-  message(FATAL_ERROR "sdr_gamma_d3d12.cpp: shader text not found")
-endif()
-math(EXPR sgn_shader_begin "${sgn_shader_begin} + ${sgn_shader_marker}")
-string(SUBSTRING "${sgn_gamma_source}" ${sgn_shader_begin} -1 sgn_gamma_text)
-string(FIND "${sgn_gamma_text}" ")\";" sgn_shader_end)
-string(SUBSTRING "${sgn_gamma_text}" 0 ${sgn_shader_end} sgn_gamma_text)
-file(CONFIGURE OUTPUT ${sgn_shader_dir}/gamma.hlsl CONTENT "${sgn_gamma_text}" @ONLY)
-add_custom_command(OUTPUT ${sgn_shader_dir}/gamma_vs_spv.h
-  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} -e vs -S vert --vn sgn_gamma_vs ${sgn_shader_dir}/gamma.hlsl
-          -o ${sgn_shader_dir}/gamma_vs_spv.h
-  DEPENDS ${sgn_shader_dir}/gamma.hlsl VERBATIM)
-add_custom_command(OUTPUT ${sgn_shader_dir}/gamma_ps_spv.h
-  COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} --shift-UBO-binding 1 -e ps -S frag --vn sgn_gamma_ps
-          ${sgn_shader_dir}/gamma.hlsl -o ${sgn_shader_dir}/gamma_ps_spv.h
-  DEPENDS ${sgn_shader_dir}/gamma.hlsl VERBATIM)
-add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_dir}/polygon_vs_spv.h ${sgn_shader_dir}/polygon_ps_spv.h
-                  ${sgn_shader_dir}/gamma_vs_spv.h ${sgn_shader_dir}/gamma_ps_spv.h)
+set(sgn_shader_headers)
+# One compiled stage: variant, entry point, stage, C array name, extra glslang flags.
+function(sgn_shader_stage variant entry stage array)
+  get_property(written GLOBAL PROPERTY sgn_shader_texts)
+  if(NOT variant IN_LIST written)
+    set_property(GLOBAL APPEND PROPERTY sgn_shader_texts ${variant})
+    add_custom_command(OUTPUT ${sgn_shader_dir}/${variant}.hlsl
+      COMMAND sgn_shader_text ${variant} ${sgn_shader_dir}/${variant}.hlsl
+      DEPENDS sgn_shader_text include/sgn/host_shader_text.hpp VERBATIM)
+  endif()
+  add_custom_command(OUTPUT ${sgn_shader_dir}/${array}.h
+    COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} ${ARGN} -e ${entry} -S ${stage} --vn ${array}
+            ${sgn_shader_dir}/${variant}.hlsl -o ${sgn_shader_dir}/${array}.h
+    DEPENDS ${sgn_shader_dir}/${variant}.hlsl VERBATIM)
+  list(APPEND sgn_shader_headers ${sgn_shader_dir}/${array}.h)
+  set(sgn_shader_headers ${sgn_shader_headers} PARENT_SCOPE)
+endfunction()
+sgn_shader_stage(polygon vs vert sgn_polygon_vs)
+foreach(variant polygon polygon_a2c polygon_smooth polygon_a2c_smooth)
+  sgn_shader_stage(${variant} ps frag sgn_${variant}_ps --shift-sampler-binding 2)
+endforeach()
+sgn_shader_stage(gamma vs vert sgn_gamma_vs)
+foreach(variant gamma gamma_fxaa gamma_dither gamma_fxaa_dither)
+  sgn_shader_stage(${variant} ps frag sgn_${variant}_ps --shift-UBO-binding 1 --shift-sampler-binding 2)
+endforeach()
+sgn_shader_stage(resolve ps frag sgn_resolve_ps)
+add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_headers})
 add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
 target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan
   host_texture_upscale)

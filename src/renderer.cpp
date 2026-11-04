@@ -1,4 +1,5 @@
 #include "sgn/renderer.hpp"
+#include "sgn/host_shader_text.hpp"
 #include "sgn/host_shader_cache.hpp"
 #include "sgn/host_frame_trace.hpp"
 #include "sgn/host_graphics_settings.hpp"
@@ -277,31 +278,7 @@ ComPtr<ID3DBlob> compile(const char *entry, const char *target)
 // A pixel whose samples are all identical (every interior pixel) returns that
 // sample unchanged, i.e. exactly what ResolveSubresource produced. Alpha is
 // averaged linearly, like the fixed-function resolve. Blending stays gamma-space.
-constexpr char linear_resolve_shader[] = R"(
-Texture2DMS<float4> image : register(t0);
-cbuffer Resolve : register(b0) { uint samples; uint3 unused; };
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    float2 p=float2((id<<1)&2,id&2);
-    return float4(p*float2(2,-2)+float2(-1,1),0,1);
-}
-float3 to_linear(float3 c) { return c<=0.04045?c/12.92:pow(abs((c+0.055)/1.055),2.4); }
-float3 to_display(float3 l) { return l<=0.0031308?l*12.92:1.055*pow(abs(l),1.0/2.4)-0.055; }
-float4 ps(float4 position : SV_Position) : SV_Target {
-    int2 p=int2(position.xy);
-    float4 first=image.Load(p,0);
-    bool identical=true;
-    float3 light=to_linear(first.rgb);
-    float alpha=first.a;
-    for(uint i=1;i<samples;++i) {
-        float4 s=image.Load(p,i);
-        identical=identical&&all(s==first);
-        light+=to_linear(s.rgb);
-        alpha+=s.a;
-    }
-    if(identical) return first;
-    return float4(saturate(to_display(light/(float)samples)),alpha/(float)samples);
-}
-)";
+constexpr auto &linear_resolve_shader = host_shader_text::linear_resolve; // Fase 4.7
 ComPtr<ID3DBlob> compile_linear_resolve(const char *entry, const char *target)
 {
     ComPtr<ID3DBlob> code, errors;
