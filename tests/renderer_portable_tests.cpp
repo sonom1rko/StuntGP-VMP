@@ -1,3 +1,4 @@
+#include "sgn/host_wide_layout.hpp"
 #include "sgn/polygon_device_context.hpp"
 #include "sgn/polygon_submission.hpp"
 #include "sgn/render/vulkan_backend.hpp"
@@ -264,6 +265,9 @@ int main()
                         (info.depth32_support & 0x10000u),
                     "format support words");
             require(renderer->host_state().targets_ready && renderer->stats().width == size, "host state");
+            // R20: the source's views are widened for the target this renderer reports.
+            require(host_wide::current().output_width == size && host_wide::current().output_height == size,
+                    "the layout follows the renderer's target");
         }
         // Roles.
         {
@@ -361,6 +365,7 @@ int main()
             renderer->resize(size / 2, size / 2);
             auto roles = renderer->polygon_surface_roles();
             require(roles.front_image == 0 && roles.back_image == 0 && roles.width == size / 2, "a new size drops them");
+            require(host_wide::current().output_width == size / 2, "the layout follows a new size");
             roles = renderer->restore_polygon_surfaces(front.get(), identity, back.get(), identity);
             require(roles.front_image != 0 && roles.back_image != 0, "both restored");
             renderer->present_polygon_front();

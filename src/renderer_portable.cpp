@@ -102,6 +102,7 @@ struct Renderer::Impl
         telemetry.height = extent.height;
         telemetry.adapter = backend->info().device;
         telemetry.samples = 1;
+        host_wide::set_output_size(telemetry.width, telemetry.height); // R20: the canvas of the source's views
         apply_host_graphics();
     }
     void require_surface_thread() const
@@ -376,6 +377,7 @@ struct Renderer::Impl
         pool.clear();
         telemetry.width = width;
         telemetry.height = height;
+        host_wide::set_output_size(width, height); // R20: the canvas follows the new target aspect
     }
 };
 
