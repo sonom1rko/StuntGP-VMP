@@ -287,6 +287,17 @@ struct Renderer::Impl
         std::vector<Segment> segments;
         segments.reserve(submission.segments.size());
         std::size_t draws = 0, world_ends = 0, world_end_segment = 0, world_end_draw = 0;
+        // R28 bloom: the light draws of the frame, planned like any other.
+        struct Lights
+        {
+            std::shared_ptr<CapturedPolygonFrame> frame;
+            PolygonFramePlan plan;
+            const PolygonGpuTextures *textures;
+        };
+        std::vector<Lights> lights;
+        const bool bloom = options.host_graphics && graphics.bloom;
+        bool light_region = false;
+        unsigned scanned_world_ends = 0;
         const auto is_marker = [](const PolygonGpuInsertion &insertion) {
             return host_frame_phase::marker_of(insertion).has_value();
         };
@@ -294,14 +305,23 @@ struct Renderer::Impl
         {
             const auto &frame = *segment.device_frame;
             const auto &bank_entries = segment.textures->entries;
-            auto plan = plan_polygon_frame(*frame.polygon_commands, frame.initial.polygon, frame_target,
-                                           [&](std::uint32_t token) {
-                                               const auto found = std::find_if(
-                                                   bank_entries.begin(), bank_entries.end(),
-                                                   [&](const auto &entry) { return entry.token == token; });
-                                               require(found != bank_entries.end(), "polygon texture token not resident");
-                                           },
-                                           is_marker);
+            const auto resident = [&](std::uint32_t token) {
+                const auto found = std::find_if(bank_entries.begin(), bank_entries.end(),
+                                                [&](const auto &entry) { return entry.token == token; });
+                require(found != bank_entries.end(), "polygon texture token not resident");
+            };
+            auto plan =
+                plan_polygon_frame(*frame.polygon_commands, frame.initial.polygon, frame_target, resident, is_marker);
+            if (bloom)
+            {
+                auto found = host_frame_phase::scan_phases(*frame.polygon_commands, frame.initial.polygon, true,
+                                                           light_region, scanned_world_ends);
+                if (found.frame)
+                {
+                    auto planned = plan_polygon_frame(*found.frame, frame.initial.polygon, frame_target, resident);
+                    lights.push_back({std::move(found.frame), std::move(planned), segment.textures.get()});
+                }
+            }
             require(same_polygon_state(plan.final_state, frame.final.polygon),
                     "recorded segment final state differs from immutable capture");
             draws += plan.draws.size();
@@ -316,9 +336,9 @@ struct Renderer::Impl
             segments.push_back({std::move(plan), segment.textures.get()});
         }
         // R28: exactly one race view has one 3D -> 2D boundary. Anything else keeps the single pass.
-        const bool split = telemetry.fxaa_active && world_ends == 1;
+        const bool split = (telemetry.fxaa_active || !lights.empty()) && world_ends == 1;
         if (split)
-            backend->expect_world_end();
+            backend->expect_world_end(!lights.empty());
         if (!backend->begin_gamma_frame(destination, target))
             return false;
         for (std::size_t i = 0; i < segments.size(); ++i)
@@ -335,7 +355,17 @@ struct Renderer::Impl
                 hud.draws.erase(hud.draws.begin(), hud.draws.begin() + std::ptrdiff_t(world_end_draw));
                 segment.plan.draws.resize(world_end_draw);
                 backend->draw_on_canvas(segment.plan, canvas, token_texture, quality);
-                backend->finish_world(true);
+                std::vector<render::RenderLights> glowing;
+                for (const auto &light : lights)
+                {
+                    auto tokens = std::make_shared<std::unordered_map<std::uint32_t, render::RenderTexture>>();
+                    for (const auto &entry : light.textures->entries)
+                        tokens->emplace(entry.token, backend_texture(entry.resource).id);
+                    glowing.push_back({&light.plan, [tokens](std::uint32_t token) { return tokens->at(token); }});
+                }
+                auto light_quality = quality;
+                light_quality.alpha_to_coverage = false;
+                backend->finish_world(telemetry.fxaa_active, glowing, canvas, light_quality);
                 backend->draw_on_canvas(hud, canvas, token_texture, quality);
             }
             else

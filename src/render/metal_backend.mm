@@ -23,7 +23,12 @@
 #include "sgn_polygon_smooth_ps_msl.h"
 #include "sgn_polygon_vs_msl.h"
 #include "sgn_resolve_ps_msl.h"
+#include "sgn_post_bloom_ps_msl.h"
+#include "sgn_post_down_ps_msl.h"
+#include "sgn_post_fxaa_bloom_ps_msl.h"
 #include "sgn_post_fxaa_ps_msl.h"
+#include "sgn_post_reduce4_ps_msl.h"
+#include "sgn_post_up_ps_msl.h"
 
 // NEW, porting macOS/Linux (Fase 4.7): see include/sgn/render/metal_backend.hpp.
 namespace sgn::render
@@ -33,6 +38,8 @@ namespace
 constexpr std::uint32_t frames_in_flight = 2;
 constexpr NSUInteger vertex_buffer_index = 30; // above the shaders' buffer(0..1)
 constexpr MTLPixelFormat depth_format = MTLPixelFormatDepth32Float;
+constexpr MTLPixelFormat level_format = MTLPixelFormatRG11B10Float; // as the D3D12 levels
+constexpr float bloom_strength = 0.75f;                             // host_bloom_strength of the D3D12 path
 
 id<MTLFunction> function_of(id<MTLDevice> device, const char *source, const char *entry)
 {
@@ -96,10 +103,13 @@ class MetalBackend final : public IOffscreenRenderBackend
     id<MTLFunction> polygon_vs_, gamma_vs_;
     std::array<id<MTLFunction>, 4> polygon_ps_, gamma_ps_; // as vulkan_backend.cpp
     id<MTLRenderPipelineState> resolve_;
-    // R28: the 3D part of a split frame, and the pass that puts it back through FXAA.
-    id<MTLFunction> composite_fxaa_ps_;
-    std::map<std::uint32_t, id<MTLRenderPipelineState>> composite_fxaa_; // by sample count
-    id<MTLTexture> world_;
+    // R28: the 3D part of a split frame, the lights on black (resolved), the blur levels 1/4, 1/8,
+    // 1/16, 1/8, 1/4 and the passes between them.
+    std::array<id<MTLFunction>, 3> composite_ps_; // index: FXAA + 2 * bloom - 1
+    std::map<std::pair<std::uint32_t, std::uint32_t>, id<MTLRenderPipelineState>> composite_; // samples, index
+    std::array<id<MTLRenderPipelineState>, 3> blur_;                                          // reduce, down, up
+    id<MTLTexture> world_, emissive_, emissive_resolved_;
+    std::array<id<MTLTexture>, 5> levels_;
     bool world_expected_{}, world_finished_{};
     std::array<id<MTLRenderPipelineState>, 4> gamma_;
     id<MTLSamplerState> bilinear_;
@@ -127,13 +137,21 @@ class MetalBackend final : public IOffscreenRenderBackend
     bool recording_{}, gamma_frame_{}, vsync_{true};
     std::vector<std::uint8_t> pixels_;
 
-    id<MTLRenderPipelineState> make_fullscreen(id<MTLFunction> pixel, MTLPixelFormat format, std::uint32_t samples = 1)
+    id<MTLRenderPipelineState> make_fullscreen(id<MTLFunction> pixel, MTLPixelFormat format, std::uint32_t samples = 1,
+                                               bool add = false)
     {
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = gamma_vs_;
         d.fragmentFunction = pixel;
         d.rasterSampleCount = samples;
         d.colorAttachments[0].pixelFormat = format;
+        if (add)
+        {
+            auto *color = d.colorAttachments[0];
+            color.blendingEnabled = YES;
+            color.sourceRGBBlendFactor = color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            color.destinationRGBBlendFactor = color.destinationAlphaBlendFactor = MTLBlendFactorOne;
+        }
         NSError *error = nil;
         id<MTLRenderPipelineState> state = [device_ newRenderPipelineStateWithDescriptor:d error:&error];
         if (!state)
@@ -269,13 +287,18 @@ class MetalBackend final : public IOffscreenRenderBackend
     }
     id<MTLRenderCommandEncoder> pass(id<MTLTexture> color, MTLLoadAction load, RenderColor clear, id<MTLTexture> depth,
                                      double clear_depth, MTLLoadAction depth_load = MTLLoadActionClear,
-                                     MTLStoreAction depth_store = MTLStoreActionDontCare)
+                                     MTLStoreAction depth_store = MTLStoreActionDontCare, id<MTLTexture> resolved = nil)
     {
         MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
         d.colorAttachments[0].texture = color;
         d.colorAttachments[0].loadAction = load;
         d.colorAttachments[0].storeAction = MTLStoreActionStore;
         d.colorAttachments[0].clearColor = MTLClearColorMake(clear[0], clear[1], clear[2], clear[3]);
+        if (resolved)
+        {
+            d.colorAttachments[0].resolveTexture = resolved;
+            d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+        }
         if (depth)
         {
             d.depthAttachment.texture = depth;
@@ -430,7 +453,12 @@ class MetalBackend final : public IOffscreenRenderBackend
         for (std::size_t i = 0; i < gamma_.size(); ++i)
             gamma_[i] = make_fullscreen(gamma_ps_[i], color_format_);
         resolve_ = make_fullscreen(function_of(device_, sgn_resolve_ps_msl, "ps"), color_format_);
-        composite_fxaa_ps_ = function_of(device_, sgn_post_fxaa_ps_msl, "composite");
+        composite_ps_ = {function_of(device_, sgn_post_fxaa_ps_msl, "composite"),
+                         function_of(device_, sgn_post_bloom_ps_msl, "composite"),
+                         function_of(device_, sgn_post_fxaa_bloom_ps_msl, "composite")};
+        blur_ = {make_fullscreen(function_of(device_, sgn_post_reduce4_ps_msl, "reduce4"), level_format),
+                 make_fullscreen(function_of(device_, sgn_post_down_ps_msl, "down"), level_format),
+                 make_fullscreen(function_of(device_, sgn_post_up_ps_msl, "up"), level_format)};
         MTLSamplerDescriptor *clamp = [MTLSamplerDescriptor new];
         clamp.magFilter = clamp.minFilter = MTLSamplerMinMagFilterLinear;
         clamp.sAddressMode = clamp.tAddressMode = MTLSamplerAddressModeClampToEdge;
@@ -660,13 +688,69 @@ class MetalBackend final : public IOffscreenRenderBackend
             return true;
         }
     }
-    void expect_world_end() override
+    void expect_world_end(bool) override
     {
         world_expected_ = true;
     }
-    // R28: FXAA reads the 3D part from world_ and writes every sample of the drawn image, and the
-    // frame goes on there with its depth.
-    void finish_world(bool fxaa) override
+    void require_light_targets()
+    {
+        constexpr MTLTextureUsage usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        if (emissive_ && emissive_.width == frame_extent_.width && emissive_.height == frame_extent_.height &&
+            emissive_.sampleCount == quality_.samples)
+            return;
+        emissive_ = make_target(frame_extent_, color_format_, quality_.samples, usage, MTLStorageModePrivate);
+        emissive_resolved_ =
+            quality_.samples > 1 ? make_target(frame_extent_, color_format_, 1, usage, MTLStorageModePrivate) : nil;
+        const auto reduced = [](std::uint32_t size, std::uint32_t factor) {
+            return std::max(1u, (size + factor - 1) / factor);
+        };
+        const RenderExtent quarter{reduced(frame_extent_.width, 4), reduced(frame_extent_.height, 4)};
+        const RenderExtent eighth{reduced(quarter.width, 2), reduced(quarter.height, 2)};
+        const RenderExtent sixteenth{reduced(quarter.width, 4), reduced(quarter.height, 4)};
+        const std::array<RenderExtent, 5> extents{quarter, eighth, sixteenth, eighth, quarter};
+        for (std::size_t i = 0; i < levels_.size(); ++i)
+            levels_[i] = make_target(extents[i], level_format, 1, usage, MTLStorageModePrivate);
+    }
+    // One level of the blur, from `image` and (up) the same-level reduction `extra`.
+    void level_pass(std::size_t pipeline, std::size_t level, id<MTLTexture> image, id<MTLTexture> extra)
+    {
+        id<MTLTexture> target = levels_[level];
+        const std::array<float, 8> constants{1.0f / float(target.width),
+                                             1.0f / float(target.height),
+                                             1.0f / float(image.width),
+                                             1.0f / float(image.height),
+                                             extra ? 1.0f / float(extra.width) : 0.0f,
+                                             extra ? 1.0f / float(extra.height) : 0.0f,
+                                             0.0f,
+                                             0.0f};
+        id<MTLRenderCommandEncoder> e = pass(target, MTLLoadActionDontCare, {}, nil, 0);
+        [e setFragmentBytes:constants.data() length:32 atIndex:0];
+        [e setFragmentTexture:image atIndex:0];
+        [e setFragmentTexture:extra ? extra : image atIndex:1];
+        [e setFragmentSamplerState:bilinear_ atIndex:2];
+        fullscreen(e, blur_[pipeline]);
+    }
+    // The lights on black against the frame's depth, blurred into levels_[4].
+    void record_bloom(std::span<const RenderLights> lights, const PolygonCanvas &canvas,
+                      const PolygonRasterQuality &quality)
+    {
+        require_light_targets();
+        encoder_ = pass(emissive_, MTLLoadActionClear, {0, 0, 0, 0}, depth_, 0.0, MTLLoadActionLoad, MTLStoreActionStore,
+                        emissive_resolved_);
+        for (const auto &light : lights)
+            draw_plan(*light.plan, canvas, light.texture, quality);
+        [encoder_ endEncoding];
+        encoder_ = nil;
+        level_pass(0, 0, emissive_resolved_ ? emissive_resolved_ : emissive_, nil);
+        level_pass(1, 1, levels_[0], nil);
+        level_pass(1, 2, levels_[1], nil);
+        level_pass(2, 3, levels_[2], levels_[1]);
+        level_pass(2, 4, levels_[3], levels_[0]);
+    }
+    // R28: bloom draws the lights and blurs them; FXAA reads the 3D part from world_ and writes every
+    // sample of the drawn image, bloom alone adds to it. The frame goes on there with its depth.
+    void finish_world(bool fxaa, std::span<const RenderLights> lights, const PolygonCanvas &canvas,
+                      const PolygonRasterQuality &quality) override
     {
         @autoreleasepool
         {
@@ -676,6 +760,9 @@ class MetalBackend final : public IOffscreenRenderBackend
             encoder_ = nil;
             world_finished_ = true;
             id<MTLTexture> drawn = quality_.samples > 1 ? scene_samples_ : scene_;
+            const bool bloom = !lights.empty();
+            if (bloom)
+                record_bloom(lights, canvas, quality);
             if (fxaa)
             {
                 if (!world_ || world_.width != frame_extent_.width || world_.height != frame_extent_.height)
@@ -689,15 +776,27 @@ class MetalBackend final : public IOffscreenRenderBackend
                     [blit copyFromTexture:scene_ toTexture:world_];
                     [blit endEncoding];
                 }
-                auto &state = composite_fxaa_[quality_.samples];
+            }
+            if (fxaa || bloom)
+            {
+                const std::uint32_t index = (fxaa ? 1u : 0u) + (bloom ? 2u : 0u) - 1u;
+                auto &state = composite_[{quality_.samples, index}];
                 if (!state)
-                    state = make_fullscreen(composite_fxaa_ps_, color_format_, quality_.samples);
+                    state = make_fullscreen(composite_ps_[index], color_format_, quality_.samples, !fxaa);
+                id<MTLTexture> glow = bloom ? levels_[4] : world_;
                 const float rcp_x = 1.0f / float(frame_extent_.width), rcp_y = 1.0f / float(frame_extent_.height);
-                const std::array<float, 8> constants{rcp_x, rcp_y, rcp_x, rcp_y, rcp_x, rcp_y, 0.0f, 0.0f};
-                id<MTLRenderCommandEncoder> e = pass(drawn, MTLLoadActionDontCare, {}, nil, 0);
+                const std::array<float, 8> constants{rcp_x,
+                                                     rcp_y,
+                                                     rcp_x,
+                                                     rcp_y,
+                                                     1.0f / float(glow.width),
+                                                     1.0f / float(glow.height),
+                                                     bloom_strength / 3.0f,
+                                                     0.0f};
+                id<MTLRenderCommandEncoder> e = pass(drawn, fxaa ? MTLLoadActionDontCare : MTLLoadActionLoad, {}, nil, 0);
                 [e setFragmentBytes:constants.data() length:32 atIndex:0];
-                [e setFragmentTexture:world_ atIndex:0];
-                [e setFragmentTexture:world_ atIndex:1];
+                [e setFragmentTexture:fxaa ? world_ : glow atIndex:0];
+                [e setFragmentTexture:glow atIndex:1];
                 [e setFragmentSamplerState:bilinear_ atIndex:2];
                 fullscreen(e, state);
             }

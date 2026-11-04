@@ -30,7 +30,12 @@
 #include "sgn_polygon_smooth_ps.h"
 #include "sgn_polygon_vs.h"
 #include "sgn_resolve_ps.h"
+#include "sgn_post_bloom_ps.h"
+#include "sgn_post_down_ps.h"
+#include "sgn_post_fxaa_bloom_ps.h"
 #include "sgn_post_fxaa_ps.h"
+#include "sgn_post_reduce4_ps.h"
+#include "sgn_post_up_ps.h"
 
 // NEW, porting macOS/Linux (Fase 4.2): see include/sgn/render/vulkan_backend.hpp.
 namespace sgn::render
@@ -285,6 +290,7 @@ void copy_image(VkCommandBuffer cmd, VkImage from, VkImage to, RenderExtent exte
     vkCmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 }
 constexpr std::uint32_t post_tables = 6; // composite, reduce, two downs, two ups
+constexpr float bloom_strength = 0.75f; // host_bloom_strength of the D3D12 path
 // What a pass does with its attachments beyond clearing colour and depth and dropping depth.
 struct PassAttachments
 {
@@ -1240,17 +1246,27 @@ class SurfaceStore
     VkDescriptorSetLayout post_set_layout_{};
     VkPipelineLayout post_layout_{};
     std::array<std::array<VkDescriptorSet, post_tables>, Frames::count> post_sets_{};
-    VkShaderModule composite_fxaa_ps_{};
-    std::map<std::uint32_t, VkPipeline> composite_fxaa_; // by sample count
-    bool world_expected_{}, world_finished_{};
+    // Bloom: the lights on black, resolved, and the blur levels 1/4, 1/8, 1/16, 1/8, 1/4.
+    Image emissive_, emissive_resolved_;
+    std::array<Image, 5> levels_;
+    std::uint32_t emissive_samples_{};
+    VkFormat level_format_{};
+    std::array<VkShaderModule, 3> composite_ps_{}; // index: FXAA + 2 * bloom - 1
+    std::array<VkShaderModule, 3> blur_ps_{};
+    std::array<VkPipeline, 3> blur_{}; // reduce, down, up
+    std::map<std::pair<std::uint32_t, std::uint32_t>, VkPipeline> composite_; // by samples and index
+    bool world_expected_{}, lights_expected_{}, world_finished_{};
     RenderQuality quality_{};
     std::array<GammaSlot, Frames::count> slots_;
 
-    Image make_image(RenderExtent extent, VkImageUsageFlags usage, std::uint32_t samples = 1)
+    Image make_image(RenderExtent extent, VkImageUsageFlags usage, std::uint32_t samples = 1,
+                     VkFormat format = VK_FORMAT_UNDEFINED)
     {
+        if (format == VK_FORMAT_UNDEFINED)
+            format = format_;
         auto info = vk<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
         info.imageType = VK_IMAGE_TYPE_2D;
-        info.format = format_;
+        info.format = format;
         info.extent = {extent.width, extent.height, 1};
         info.mipLevels = info.arrayLayers = 1;
         info.samples = VkSampleCountFlagBits(samples);
@@ -1260,7 +1276,7 @@ class SurfaceStore
         memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
         Image out;
         check(vmaCreateImage(allocator_, &info, &memory, &out.image, &out.allocation, nullptr), "vmaCreateImage (surface)");
-        out.view = make_view(c_->device, out.image, format_);
+        out.view = make_view(c_->device, out.image, format);
         out.extent = extent;
         return out;
     }
@@ -1282,8 +1298,10 @@ class SurfaceStore
         return out;
     }
     VkPipeline create_pipeline(VkShaderModule pixel, VkPipelineLayout layout, const char *entry = "ps",
-                               std::uint32_t samples = 1)
+                               std::uint32_t samples = 1, bool add = false, VkFormat format = VK_FORMAT_UNDEFINED)
     {
+        if (format == VK_FORMAT_UNDEFINED)
+            format = format_;
         VkPipelineShaderStageCreateInfo stages[2]{
             vk<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO),
             vk<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)};
@@ -1310,6 +1328,12 @@ class SurfaceStore
         VkPipelineColorBlendAttachmentState blend{};
         blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                                VK_COLOR_COMPONENT_A_BIT;
+        if (add)
+        {
+            blend.blendEnable = VK_TRUE;
+            blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        }
         auto color = vk<VkPipelineColorBlendStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO);
         color.attachmentCount = 1;
         color.pAttachments = &blend;
@@ -1319,7 +1343,7 @@ class SurfaceStore
         dynamic.pDynamicStates = dynamics;
         auto rendering = vk<VkPipelineRenderingCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO);
         rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats = &format_;
+        rendering.pColorAttachmentFormats = &format;
         auto info = vk<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering);
         info.stageCount = 2;
         info.pStages = stages;
@@ -1380,7 +1404,20 @@ class SurfaceStore
         layout.pPushConstantRanges = &count;
         check(vkCreatePipelineLayout(c.device, &layout, nullptr, &resolve_layout_), "vkCreatePipelineLayout (resolve)");
         resolve_ = create_pipeline(resolve_ps_, resolve_layout_);
-        composite_fxaa_ps_ = module(sgn_post_fxaa_ps, sizeof(sgn_post_fxaa_ps));
+        composite_ps_ = {module(sgn_post_fxaa_ps, sizeof(sgn_post_fxaa_ps)),
+                         module(sgn_post_bloom_ps, sizeof(sgn_post_bloom_ps)),
+                         module(sgn_post_fxaa_bloom_ps, sizeof(sgn_post_fxaa_bloom_ps))};
+        blur_ps_ = {module(sgn_post_reduce4_ps, sizeof(sgn_post_reduce4_ps)),
+                    module(sgn_post_down_ps, sizeof(sgn_post_down_ps)), module(sgn_post_up_ps, sizeof(sgn_post_up_ps))};
+        // R11G11B10 as the D3D12 levels; a device without it as a target gets the format every device has.
+        VkFormatProperties level_properties{};
+        vkGetPhysicalDeviceFormatProperties(c.physical, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &level_properties);
+        constexpr VkFormatFeatureFlags level_features = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                                                        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                                        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        level_format_ = (level_properties.optimalTilingFeatures & level_features) == level_features
+                            ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                            : VK_FORMAT_R16G16B16A16_SFLOAT;
         const VkDescriptorSetLayoutBinding post_bindings[3]{
             {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1393,6 +1430,9 @@ class SurfaceStore
         layout.pSetLayouts = &post_set_layout_;
         layout.pPushConstantRanges = &constants;
         check(vkCreatePipelineLayout(c.device, &layout, nullptr, &post_layout_), "vkCreatePipelineLayout (post)");
+        constexpr std::array<const char *, 3> blur_entries{"reduce4", "down", "up"};
+        for (std::size_t i = 0; i < blur_.size(); ++i)
+            blur_[i] = create_pipeline(blur_ps_[i], post_layout_, blur_entries[i], 1, false, level_format_);
         const VkDescriptorPoolSize sizes[3]{{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, (3 + 2 * post_tables) * Frames::count},
                                             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Frames::count},
                                             {VK_DESCRIPTOR_TYPE_SAMPLER, (1 + post_tables) * Frames::count}};
@@ -1464,11 +1504,20 @@ class SurfaceStore
         release(scene_);
         release(scene_samples_);
         release(world_);
-        for (auto &[samples, pipeline] : composite_fxaa_)
+        release(emissive_);
+        release(emissive_resolved_);
+        for (auto &level : levels_)
+            release(level);
+        for (auto &[id, pipeline] : composite_)
             vkDestroyPipeline(c_->device, pipeline, nullptr);
+        for (auto pipeline : blur_)
+            vkDestroyPipeline(c_->device, pipeline, nullptr);
+        for (auto shader : blur_ps_)
+            vkDestroyShaderModule(c_->device, shader, nullptr);
         vkDestroyPipelineLayout(c_->device, post_layout_, nullptr);
         vkDestroyDescriptorSetLayout(c_->device, post_set_layout_, nullptr);
-        vkDestroyShaderModule(c_->device, composite_fxaa_ps_, nullptr);
+        for (auto shader : composite_ps_)
+            vkDestroyShaderModule(c_->device, shader, nullptr);
         for (auto &slot : slots_)
             if (slot.buffer)
                 vmaDestroyBuffer(allocator_, slot.buffer, slot.allocation);
@@ -1511,6 +1560,28 @@ class SurfaceStore
             throw VulkanError("unknown surface");
         return found->second;
     }
+    void make_light_targets(RenderExtent extent)
+    {
+        constexpr VkImageUsageFlags target = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        release(emissive_);
+        release(emissive_resolved_);
+        emissive_ = make_image(extent, target | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, quality_.samples);
+        emissive_samples_ = quality_.samples;
+        if (quality_.samples > 1)
+            emissive_resolved_ = make_image(extent, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        const auto reduced = [](std::uint32_t size, std::uint32_t factor) {
+            return std::max(1u, (size + factor - 1) / factor);
+        };
+        const RenderExtent quarter{reduced(extent.width, 4), reduced(extent.height, 4)};
+        const RenderExtent eighth{reduced(quarter.width, 2), reduced(quarter.height, 2)};
+        const RenderExtent sixteenth{reduced(quarter.width, 4), reduced(quarter.height, 4)};
+        const std::array<RenderExtent, 5> extents{quarter, eighth, sixteenth, eighth, quarter};
+        for (std::size_t i = 0; i < levels_.size(); ++i)
+        {
+            release(levels_[i]);
+            levels_[i] = make_image(extents[i], target, 1, level_format_);
+        }
+    }
     // The image a frame of a target size is drawn into. Replacing it waits for the GPU; call outside
     // a recording.
     VkImageView scene_view(RenderExtent extent)
@@ -1523,6 +1594,11 @@ class SurfaceStore
             release(world_);
             world_ = make_image(extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                             VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        }
+        if (lights_expected_ && (emissive_.extent != extent || emissive_samples_ != quality_.samples))
+        {
+            vkDeviceWaitIdle(c_->device);
+            make_light_targets(extent);
         }
         if (scene_.extent != extent)
         {
@@ -1552,17 +1628,19 @@ class SurfaceStore
     {
         return world_expected_;
     }
-    void expect_world() noexcept
+    void expect_world(bool lights) noexcept
     {
         world_expected_ = true;
+        lights_expected_ = lights;
     }
     VkImageView drawn_view() const noexcept
     {
         return quality_.samples > 1 ? scene_samples_.view : scene_.view;
     }
-    // One full-screen triangle into `target`, whose pixels it all writes.
+    // One full-screen triangle into `target`, whose pixels it all writes, or adds to with `load`.
     void fullscreen(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent, VkPipeline pipeline,
-                    VkPipelineLayout layout, VkDescriptorSet set, const void *constants, std::uint32_t bytes)
+                    VkPipelineLayout layout, VkDescriptorSet set, const void *constants, std::uint32_t bytes,
+                    bool load = false)
     {
         // D3D's clip orientation, as the polygon pass.
         const VkViewport viewport{0.0f, float(extent.height), float(extent.width), -float(extent.height), 0.0f, 1.0f};
@@ -1570,7 +1648,7 @@ class SurfaceStore
         auto color = vk<VkRenderingAttachmentInfo>(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
         color.imageView = target;
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         auto info = vk<VkRenderingInfo>(VK_STRUCTURE_TYPE_RENDERING_INFO);
         info.renderArea = {{0, 0}, extent};
@@ -1629,17 +1707,88 @@ class SurfaceStore
         vkUpdateDescriptorSets(c_->device, 3, writes, 0, nullptr);
         return set;
     }
-    // R28: ends the 3D part. FXAA reads it from world_ and writes every sample of the drawn image; the
-    // caller goes on drawing in that image, which is left as a colour attachment.
-    void finish_world(VkCommandBuffer cmd, std::uint32_t slot, bool fxaa)
+    // One level of the blur, from `image` and (up) the same-level reduction `extra`.
+    void level_pass(VkCommandBuffer cmd, std::uint32_t slot, std::uint32_t table, std::size_t pipeline,
+                    std::size_t level, const Image &image, const Image *extra)
+    {
+        const auto &target = levels_[level];
+        const std::array<float, 8> constants{1.0f / float(target.extent.width),
+                                             1.0f / float(target.extent.height),
+                                             1.0f / float(image.extent.width),
+                                             1.0f / float(image.extent.height),
+                                             extra ? 1.0f / float(extra->extent.width) : 0.0f,
+                                             extra ? 1.0f / float(extra->extent.height) : 0.0f,
+                                             0.0f,
+                                             0.0f};
+        transition(cmd, target.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        fullscreen(cmd, target.view, {target.extent.width, target.extent.height}, blur_[pipeline], post_layout_,
+                   post_set(slot, table, image.view, extra ? extra->view : image.view), constants.data(), 32);
+        transition(cmd, target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+    // The lights on black against the frame's depth, blurred into levels_[4].
+    void record_bloom(VkCommandBuffer cmd, std::uint32_t slot, VkImageView depth,
+                      const std::function<void()> &draw_lights)
+    {
+        const VkExtent2D extent{emissive_.extent.width, emissive_.extent.height};
+        transition(cmd, emissive_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT, 0,
+                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        depth_barrier(cmd);
+        begin_rendering(cmd, emissive_.view, depth, extent, {0, 0, 0, 0}, 0.0f, {.load_depth = true, .keep_depth = true});
+        draw_lights();
+        vkCmdEndRendering(cmd);
+        const Image *source = &emissive_;
+        if (quality_.samples > 1)
+        {
+            source = &emissive_resolved_;
+            transition(cmd, emissive_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
+                       VK_ACCESS_2_TRANSFER_READ_BIT);
+            transition(cmd, emissive_resolved_.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkImageResolve region{};
+            region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.extent = {extent.width, extent.height, 1};
+            vkCmdResolveImage(cmd, emissive_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, emissive_resolved_.image,
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            transition(cmd, emissive_resolved_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_RESOLVE_BIT,
+                       VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        }
+        else
+            transition(cmd, emissive_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        level_pass(cmd, slot, 1, 0, 0, *source, nullptr);
+        level_pass(cmd, slot, 2, 1, 1, levels_[0], nullptr);
+        level_pass(cmd, slot, 3, 1, 2, levels_[1], nullptr);
+        level_pass(cmd, slot, 4, 2, 3, levels_[2], &levels_[1]);
+        level_pass(cmd, slot, 5, 2, 4, levels_[3], &levels_[0]);
+    }
+    // R28: ends the 3D part. Bloom draws `draw_lights` and blurs them; FXAA reads the 3D part from
+    // world_ and writes every sample of the drawn image, bloom alone adds to it. The caller goes on
+    // drawing in that image, which is left as a colour attachment.
+    void finish_world(VkCommandBuffer cmd, std::uint32_t slot, bool fxaa, VkImageView depth,
+                      const std::function<void()> *draw_lights)
     {
         vkCmdEndRendering(cmd);
         world_finished_ = true;
-        if (!fxaa)
+        const bool bloom = draw_lights != nullptr;
+        if (bloom)
+            record_bloom(cmd, slot, depth, *draw_lights);
+        if (!fxaa && !bloom)
             return;
         const auto &drawn = quality_.samples > 1 ? scene_samples_ : scene_;
         const VkExtent2D extent{scene_.extent.width, scene_.extent.height};
-        if (quality_.samples > 1)
+        if (fxaa && quality_.samples > 1)
         {
             resolve_samples(cmd, world_resolve_sets_[slot], world_);
             transition(cmd, world_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -1647,7 +1796,7 @@ class SurfaceStore
                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         }
-        else
+        else if (fxaa)
         {
             transition(cmd, scene_.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1660,17 +1809,34 @@ class SurfaceStore
                        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         }
-        // The read above is done: the composite replaces every pixel of the drawn image.
-        transition(cmd, drawn.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT, 0,
-                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        auto &pipeline = composite_fxaa_[quality_.samples];
+        // FXAA: the read above is done, and the composite replaces every pixel of the drawn image.
+        // Bloom alone: the composite adds to what the 3D part drew.
+        if (fxaa)
+            transition(cmd, drawn.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT, 0,
+                       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        else
+            transition(cmd, drawn.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        const std::uint32_t index = (fxaa ? 1u : 0u) + (bloom ? 2u : 0u) - 1u;
+        auto &pipeline = composite_[{quality_.samples, index}];
         if (!pipeline)
-            pipeline = create_pipeline(composite_fxaa_ps_, post_layout_, "composite", quality_.samples);
+            pipeline = create_pipeline(composite_ps_[index], post_layout_, "composite", quality_.samples, !fxaa);
         const float rcp_x = 1.0f / float(extent.width), rcp_y = 1.0f / float(extent.height);
-        const std::array<float, 8> constants{rcp_x, rcp_y, rcp_x, rcp_y, rcp_x, rcp_y, 0.0f, 0.0f};
-        fullscreen(cmd, drawn.view, extent, pipeline, post_layout_, post_set(slot, 0, world_.view, world_.view),
-                   constants.data(), 32);
+        const auto &glow = bloom ? levels_[4] : world_;
+        const std::array<float, 8> constants{rcp_x,
+                                             rcp_y,
+                                             rcp_x,
+                                             rcp_y,
+                                             1.0f / float(glow.extent.width),
+                                             1.0f / float(glow.extent.height),
+                                             bloom_strength / 3.0f,
+                                             0.0f};
+        const auto &image = fxaa ? world_ : glow;
+        fullscreen(cmd, drawn.view, extent, pipeline, post_layout_, post_set(slot, 0, image.view, glow.view),
+                   constants.data(), 32, !fxaa);
         transition(cmd, drawn.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -1722,7 +1888,7 @@ class SurfaceStore
         const bool fxaa = quality_.fxaa && !world_finished_;
         fullscreen(cmd, destination, extent, gamma_[(fxaa ? 1u : 0u) + (quality_.smooth_gradients ? 2u : 0u)], layout_,
                    gamma.set, frame.data(), 32);
-        world_expected_ = world_finished_ = false;
+        world_expected_ = lights_expected_ = world_finished_ = false;
     }
 };
 // A destination's way into and out of a frame: the copy to the screen may still read the surface.
@@ -1922,20 +2088,25 @@ class OffscreenBackend final : public IOffscreenRenderBackend
         destination_ = destination;
         return true;
     }
-    void expect_world_end() override
+    void expect_world_end(bool lights) override
     {
-        surfaces_.expect_world();
+        surfaces_.expect_world(lights);
     }
-    void finish_world(bool fxaa) override
+    void finish_world(bool fxaa, std::span<const RenderLights> lights, const PolygonCanvas &canvas,
+                      const PolygonRasterQuality &quality) override
     {
         if (!recording_ || !gamma_ || !surfaces_.keep_depth())
             throw VulkanError("finish_world without an announced gamma frame");
         auto cmd = frames_.commands[0];
-        surfaces_.finish_world(cmd, 0, fxaa);
-        depth_barrier(cmd);
         const VkExtent2D extent{extent_.width, extent_.height};
-        begin_rendering(cmd, surfaces_.drawn_view(), renderer_.depth_view(extent, surfaces_.samples()), extent, {}, 0.0f,
-                        {.load_color = true, .load_depth = true});
+        const auto depth = renderer_.depth_view(extent, surfaces_.samples());
+        const std::function<void()> draw_lights = [&] {
+            for (const auto &light : lights)
+                renderer_.draw(cmd, 0, extent, *light.plan, canvas, light.texture, quality);
+        };
+        surfaces_.finish_world(cmd, 0, fxaa, depth, lights.empty() ? nullptr : &draw_lights);
+        depth_barrier(cmd);
+        begin_rendering(cmd, surfaces_.drawn_view(), depth, extent, {}, 0.0f, {.load_color = true, .load_depth = true});
     }
     void end_gamma_frame(const SdrGammaRamp &ramp) override
     {
@@ -2366,19 +2537,25 @@ class WindowBackend final : public IRenderBackend
         destination_ = destination;
         return true;
     }
-    void expect_world_end() override
+    void expect_world_end(bool lights) override
     {
-        surfaces_.expect_world();
+        surfaces_.expect_world(lights);
     }
-    void finish_world(bool fxaa) override
+    void finish_world(bool fxaa, std::span<const RenderLights> lights, const PolygonCanvas &canvas,
+                      const PolygonRasterQuality &quality) override
     {
         if (!recording_ || !gamma_ || !surfaces_.keep_depth())
             throw VulkanError("finish_world without an announced gamma frame");
         auto cmd = frames_.commands[frame_];
-        surfaces_.finish_world(cmd, frame_, fxaa);
+        const auto depth = renderer_.depth_view(frame_extent_, surfaces_.samples());
+        const std::function<void()> draw_lights = [&] {
+            for (const auto &light : lights)
+                renderer_.draw(cmd, frame_, frame_extent_, *light.plan, canvas, light.texture, quality);
+        };
+        surfaces_.finish_world(cmd, frame_, fxaa, depth, lights.empty() ? nullptr : &draw_lights);
         depth_barrier(cmd);
-        begin_rendering(cmd, surfaces_.drawn_view(), renderer_.depth_view(frame_extent_, surfaces_.samples()),
-                        frame_extent_, {}, 0.0f, {.load_color = true, .load_depth = true});
+        begin_rendering(cmd, surfaces_.drawn_view(), depth, frame_extent_, {}, 0.0f,
+                        {.load_color = true, .load_depth = true});
     }
     void end_gamma_frame(const SdrGammaRamp &ramp) override
     {

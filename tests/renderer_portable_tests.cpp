@@ -75,7 +75,8 @@ struct Source
     }
     // A race frame: `views` 3D views, each a quad on the left, then a 2D quad on the right. The phase
     // markers appear as in the game, while a post effect is on.
-    ImmutablePolygonSubmission race(std::uint32_t world, std::uint32_t overlay, unsigned views = 1)
+    ImmutablePolygonSubmission race(std::uint32_t world, std::uint32_t overlay, unsigned views = 1, bool light = false,
+                                    bool overlay_light = false)
     {
         using host_presentation::Region;
         const auto initial = context.snapshot();
@@ -90,13 +91,24 @@ struct Source
                                       vertex(x0 - 0.5f, 31.5f, colour, 0, 1), vertex(x1 - 0.5f, 31.5f, colour, 1, 1)};
             require(context.draw(5, 0x2c4, vertices, 0x1c, viewport()) == 0, "draw");
         };
+        const auto additive = [&](float x0, float x1) {
+            require(context.set_render_state(27, 1) == 0 && context.set_render_state(19, 2) == 0 &&
+                        context.set_render_state(20, 2) == 0,
+                    "additive state");
+            half(x0, x1, 0xFF404040u);
+            require(context.set_render_state(27, 0) == 0 && context.set_render_state(20, 1) == 0, "state back");
+        };
         for (unsigned view = 0; view < views; ++view)
         {
             host_frame_phase::region_changed(Region::overlay2d, Region::world3d);
             half(0, 16, world);
+            if (light)
+                additive(4, 12);
             host_frame_phase::region_changed(Region::world3d, Region::overlay2d);
         }
         half(16, 32, overlay);
+        if (overlay_light)
+            additive(20, 28);
         host_frame_phase::end_capture();
         require(context.end_scene() == 0, "end scene");
         auto frame = context.seal_capture();
@@ -156,7 +168,7 @@ class Counting final : public render::IOffscreenRenderBackend
   public:
     explicit Counting(std::unique_ptr<render::IOffscreenRenderBackend> real) : real_(std::move(real)) {}
     int surfaces_created{}, textures_destroyed{};
-    std::string passes; // of the frames since it was cleared: d a canvas draw, F finish_world
+    std::string passes; // since it was cleared: d a canvas draw, F finish_world with x FXAA, its lights
     bool destroyed_in_a_frame{};
     render::RenderBackendInfo info() const override
     {
@@ -197,14 +209,17 @@ class Counting final : public render::IOffscreenRenderBackend
         passes += 'd';
         real_->draw_on_canvas(p, c, t, q);
     }
-    void expect_world_end() override
+    void expect_world_end(bool lights) override
     {
-        real_->expect_world_end();
+        real_->expect_world_end(lights);
     }
-    void finish_world(bool fxaa) override
+    void finish_world(bool fxaa, std::span<const render::RenderLights> lights, const PolygonCanvas &c,
+                      const PolygonRasterQuality &q) override
     {
         passes += 'F';
-        real_->finish_world(fxaa);
+        passes += fxaa ? 'x' : '-';
+        passes += std::to_string(lights.size());
+        real_->finish_world(fxaa, lights, c, q);
     }
     render::RenderExtent display_extent() const override
     {
@@ -546,7 +561,7 @@ int main()
             graphics.post_anti_aliasing = host_graphics::PostAntiAliasing::fxaa;
             host_graphics::set(graphics);
             const auto split = source.race(red, green);
-            require(shown_passes(split) == "dFd", "FXAA: split at the marker");
+            require(shown_passes(split) == "dFx0d", "FXAA: split at the marker");
             require(post_screen.at(8, 16) == Rgba{255, 0, 0, 255} && post_screen.at(24, 16) == Rgba{0, 255, 0, 255},
                     "both halves are shown");
             require(shown_passes(source.race(red, green, 2)) == "d", "two views: one pass");
@@ -554,6 +569,19 @@ int main()
             graphics.post_anti_aliasing = host_graphics::PostAntiAliasing::off;
             host_graphics::set(graphics);
             require(shown_passes(split) == "d", "a frame with markers, the effect off: one pass");
+            // Bloom: the additive draws of the 3D region, and without any such draw no split.
+            graphics.bloom = true;
+            host_graphics::set(graphics);
+            const auto lit = source.race(red, green, 1, true);
+            require(shown_passes(lit) == "dF-1d", "bloom: the light draws reach finish_world");
+            require(post_screen.at(8, 16)[1] > 0x30 && post_screen.at(24, 16) == Rgba{0, 255, 0, 255},
+                    "the light is on the 3D part, the 2D part is as drawn");
+            require(shown_passes(source.race(red, green)) == "d", "no additive draw: one pass");
+            require(shown_passes(source.race(red, green, 1, false, true)) == "d", "additive 2D draws do not glow");
+            graphics.post_anti_aliasing = host_graphics::PostAntiAliasing::fxaa;
+            host_graphics::set(graphics);
+            require(shown_passes(lit) == "dFx1d", "FXAA and bloom");
+            require(shown_passes(source.race(red, green, 2, true)) == "d", "two views: one pass, no glow");
             host_graphics::set(before);
         }
         // Textures may outlive the renderer: their owners find no backend and do nothing.

@@ -57,6 +57,11 @@ struct RenderQuality
     bool operator==(const RenderQuality &) const = default;
 };
 
+struct RenderLights
+{
+    const PolygonFramePlan *plan{};
+    std::function<RenderTexture(std::uint32_t token)> texture;
+};
 class IRenderBackend
 {
   public:
@@ -104,12 +109,14 @@ class IRenderBackend
     virtual bool begin_gamma_frame(RenderSurface destination, RenderExtent target) = 0;
     virtual void end_gamma_frame(const SdrGammaRamp &) = 0;
     // R28: post effects on the 3D scene only. Announced before begin_gamma_frame, finish_world comes
-    // between the 3D draws and the 2D ones (host_post_process_d3d12.hpp): FXAA runs on what is drawn so
-    // far, the frame goes on with its colour and depth, and end_gamma_frame applies no FXAA.
-    virtual void expect_world_end()
+    // between the 3D draws and the 2D ones (host_post_process_d3d12.hpp). FXAA runs on what is drawn so
+    // far; `lights`, drawn again on black against the depth of the 3D part, are blurred and added as
+    // glow. The frame goes on with its colour and depth, and end_gamma_frame applies no FXAA.
+    virtual void expect_world_end(bool /*lights*/)
     {
     }
-    virtual void finish_world(bool /*fxaa*/)
+    virtual void finish_world(bool /*fxaa*/, std::span<const RenderLights> /*lights*/, const PolygonCanvas &,
+                              const PolygonRasterQuality &)
     {
     }
     // Shows a finished surface, unchanged, as the next image on the screen. False when it cannot be

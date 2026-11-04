@@ -1,6 +1,7 @@
 #include "sgn/render/vulkan_backend.hpp"
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -64,6 +65,70 @@ CapturedPolygonFrame slant(float x0, float x1, std::uint32_t diffuse)
                   vertex(x1 - 0.5f, 31.5f, diffuse, 0.5f)};
     frame.commands.emplace_back(std::move(d));
     return frame;
+}
+// The glow of a square of `value`, from x0 to x1 in both axes, on a frame of `size`: the passes of
+// the shader on the CPU, without the 10 or 11 bits of the levels.
+struct Level
+{
+    int size{};
+    std::vector<double> texels;
+    double &at(int x, int y)
+    {
+        return texels[std::size_t(y) * std::size_t(size) + std::size_t(x)];
+    }
+    double sample(double u, double v)
+    {
+        const double x = u * size - 0.5, y = v * size - 0.5;
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+        const double fx = x - x0, fy = y - y0;
+        const auto clamped = [&](int i, int j) {
+            return at(std::clamp(i, 0, size - 1), std::clamp(j, 0, size - 1));
+        };
+        return (clamped(x0, y0) * (1 - fx) + clamped(x0 + 1, y0) * fx) * (1 - fy) +
+               (clamped(x0, y0 + 1) * (1 - fx) + clamped(x0 + 1, y0 + 1) * fx) * fy;
+    }
+    double tent(double u, double v, double h)
+    {
+        double sum = sample(u - 2 * h, v) + sample(u + 2 * h, v) + sample(u, v - 2 * h) + sample(u, v + 2 * h);
+        sum += (sample(u - h, v - h) + sample(u + h, v - h) + sample(u - h, v + h) + sample(u + h, v + h)) * 2;
+        return sum / 12;
+    }
+};
+Level expected_glow(int size, int x0, int x1, double value)
+{
+    Level quarter{size / 4, std::vector<double>(std::size_t(size / 4) * std::size_t(size / 4))};
+    for (int y = 0; y < quarter.size; ++y)
+        for (int x = 0; x < quarter.size; ++x)
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 4; ++i)
+                {
+                    const int px = x * 4 + i, py = y * 4 + j;
+                    quarter.at(x, y) += px >= x0 && px < x1 && py >= x0 && py < x1 ? value / 16 : 0;
+                }
+    const auto down = [](Level &from, int target_size) {
+        Level out{target_size, std::vector<double>(std::size_t(target_size) * std::size_t(target_size))};
+        const double o = 1.0 / from.size;
+        for (int y = 0; y < target_size; ++y)
+            for (int x = 0; x < target_size; ++x)
+            {
+                const double u = (x + 0.5) / target_size, v = (y + 0.5) / target_size;
+                out.at(x, y) = (from.sample(u, v) * 4 + from.sample(u - o, v - o) + from.sample(u + o, v + o) +
+                                from.sample(u + o, v - o) + from.sample(u - o, v + o)) /
+                               8;
+            }
+        return out;
+    };
+    const auto up = [](Level &from, Level &same) {
+        Level out{same.size, std::vector<double>(same.texels.size())};
+        for (int y = 0; y < same.size; ++y)
+            for (int x = 0; x < same.size; ++x)
+                out.at(x, y) = from.tent((x + 0.5) / same.size, (y + 0.5) / same.size, 0.5 / from.size) + same.at(x, y);
+        return out;
+    };
+    auto eighth = down(quarter, size / 8);
+    auto sixteenth = down(eighth, size / 16);
+    auto back = up(sixteenth, eighth);
+    return up(back, quarter);
 }
 // A rectangle of one colour in a frame projected for width x height.
 CapturedPolygonFrame rectangle(std::uint32_t width, std::uint32_t height, float x0, float y0, float x1, float y1,
@@ -539,6 +604,9 @@ int main()
             require(rejected, "end_frame of a gamma frame");
             require(!backend->begin_gamma_frame(0, {0, size}), "an empty extent skips the frame");
         }
+        PolygonCanvas exact;
+        exact.canvas_width = exact.viewport_width = float(size);
+        exact.canvas_height = exact.viewport_height = float(size);
         // R28: a split frame. FXAA touches what was drawn before finish_world, the rest stays as it
         // was drawn, and the frame goes on with its colour and depth.
         for (const std::uint32_t samples : {1u, 4u})
@@ -546,10 +614,10 @@ int main()
             const auto world_frame = slant(0, 14, white), hud_frame = slant(18, 32, white);
             const auto world = plan(world_frame, size, size, state), hud = plan(hud_frame, size, size, state);
             const auto split = [&](bool fxaa) {
-                backend->expect_world_end();
+                backend->expect_world_end(false);
                 require(backend->begin_gamma_frame(0, {size, size}), "a split frame");
                 backend->draw(world, no_texture, {});
-                backend->finish_world(fxaa);
+                backend->finish_world(fxaa, {}, exact, {});
                 backend->draw(hud, no_texture, {});
                 backend->end_gamma_frame(identity);
                 return Pixels{backend->read_back(), backend->read_back_extent().width};
@@ -582,10 +650,10 @@ int main()
             depth.render[7] = 1;  // Z enable
             depth.render[14] = 1; // Z write
             depth.render[23] = 7; // GREATEREQUAL
-            backend->expect_world_end();
+            backend->expect_world_end(false);
             require(backend->begin_gamma_frame(0, {size, size}), "a split frame");
             backend->draw(plan(rectangle(size, size, 0, 0, 32, 32, red, 0.5f), size, size, depth), no_texture, {});
-            backend->finish_world(true);
+            backend->finish_world(true, {}, exact, {});
             backend->draw(plan(rectangle(size, size, 0, 0, 16, 32, green, 0.25f), size, size, depth), no_texture, {});
             backend->draw(plan(rectangle(size, size, 16, 0, 32, 32, blue, 0.75f), size, size, depth), no_texture, {});
             backend->end_gamma_frame(identity);
@@ -595,6 +663,91 @@ int main()
             // The next frame is whole again, with its FXAA.
             require(screen.frame({world, hud}, identity).bytes == whole.bytes, "the next frame is not split" + named);
         }
+        // R28 bloom: the lights glow around themselves, behind the 2D part, and what hides them hides
+        // their glow. The level chain needs a larger frame than the others.
+        for (const std::uint32_t samples : {1u, 4u})
+            for (const bool fxaa : {false, true})
+            {
+                constexpr std::uint32_t big = 256;
+                const auto named = std::string(fxaa ? " with FXAA" : "") + " at " + std::to_string(samples) + " samples";
+                require(backend->apply_quality({samples, fxaa, false}) == samples, "sample count");
+                PolygonCanvas canvas;
+                canvas.canvas_width = canvas.viewport_width = canvas.canvas_height = canvas.viewport_height = float(big);
+                auto additive = state;
+                additive.render[27] = 1; // blend on
+                additive.render[19] = additive.render[20] = 2; // ONE, ONE
+                additive.render[7] = 1; // Z enable, no write
+                additive.render[23] = 7; // GREATEREQUAL
+                auto solid = state;
+                solid.render[7] = solid.render[14] = 1; // Z enable and write
+                solid.render[23] = 7;
+                const std::uint32_t grey = 0xFF808080u;
+                const auto light_frame = rectangle(big, big, 112, 112, 144, 144, grey, 0.5f);
+                const auto light = plan(light_frame, big, big, additive);
+                const auto hud_frame = rectangle(big, big, 150, 120, 170, 136, green);
+                const auto hud = plan(hud_frame, big, big, state);
+                const auto wall_frame = rectangle(big, big, 0, 0, big, big, 0xFF000000u, 0.75f);
+                const auto wall = plan(wall_frame, big, big, solid);
+                const auto shot = [&](bool glow, bool hidden) {
+                    backend->expect_world_end(glow);
+                    require(backend->begin_gamma_frame(0, {big, big}), "a bloom frame");
+                    if (hidden)
+                        backend->draw_on_canvas(wall, canvas, no_texture, {});
+                    backend->draw_on_canvas(light, canvas, no_texture, {});
+                    const std::array lights{RenderLights{&light, no_texture}};
+                    backend->finish_world(fxaa, glow ? std::span<const RenderLights>(lights) : std::span<const RenderLights>{},
+                                          canvas, {});
+                    backend->draw_on_canvas(hud, canvas, no_texture, {});
+                    backend->end_gamma_frame(identity);
+                    return Pixels{backend->read_back(), backend->read_back_extent().width};
+                };
+                const auto dark = shot(false, false), bright = shot(true, false), walled = shot(true, true);
+                expect(dark, 104, 128, {0, 0, 0, 255}, "no glow without lights" + named);
+                require(dark.at(128, 128)[0] == 0x80, "the light itself" + named);
+                const auto near_edge = bright.at(106, 128)[0], farther = bright.at(92, 128)[0], far_away = bright.at(16, 128)[0];
+                require(near_edge > farther && farther > 0,
+                        "the glow fades: " + std::to_string(near_edge) + ", " + std::to_string(farther) + named);
+                require(far_away == 0, "the glow stays near: " + std::to_string(far_away) + named);
+                require(bright.at(128, 128)[0] > 0x80 && bright.at(128, 128)[0] <= 0x80 + 0x60,
+                        "the light gains a modest part of itself: " + std::to_string(bright.at(128, 128)[0]) + named);
+                require(bright.at(128, 128)[0] == bright.at(128, 128)[1] && bright.at(106, 128)[0] == bright.at(106, 128)[2],
+                        "grey stays grey" + named);
+                require(std::abs(bright.at(106, 128)[0] - bright.at(149, 128)[0]) <= 3 ||
+                            bright.at(149, 128)[0] >= near_edge / 2,
+                        "the glow reaches both sides" + named);
+                expect(bright, 160, 128, {0, 255, 0, 255}, "the 2D part is drawn over the glow" + named);
+                expect(walled, 106, 128, {0, 0, 0, 255}, "what hides a light hides its glow" + named);
+                expect(walled, 128, 128, {0, 0, 0, 255}, "and the light" + named);
+                if (!fxaa)
+                {
+                    // The chain as the shader says, along a row and a column of the glow.
+                    auto glow = expected_glow(int(big), 112, 144, 128.0);
+                    int worst = 0;
+                    for (std::uint32_t i = 60; i < 112; ++i)
+                    {
+                        const double u = (i + 0.5) / big, v = 128.5 / big, h = 0.5 / glow.size;
+                        const int wanted_row = int(std::lround(0.25 * glow.tent(u, v, h)));
+                        const int wanted_column = int(std::lround(0.25 * glow.tent(v, u, h)));
+                        worst = std::max({worst, std::abs(bright.at(i, 128)[0] - wanted_row),
+                                          std::abs(bright.at(128, i)[0] - wanted_column)});
+                    }
+                    require(worst <= 2, "the glow is the chain's: off by " + std::to_string(worst) + named);
+                }
+                // The frame goes on with the depth of the 3D part after the lights.
+                backend->expect_world_end(true);
+                require(backend->begin_gamma_frame(0, {big, big}), "a bloom frame");
+                backend->draw_on_canvas(wall, canvas, no_texture, {});
+                const std::array lights{RenderLights{&light, no_texture}};
+                backend->finish_world(fxaa, lights, canvas, {});
+                const auto behind_frame = rectangle(big, big, 0, 0, big, 128, red, 0.25f);
+                const auto before_frame = rectangle(big, big, 0, 128, big, big, blue, 0.875f);
+                backend->draw_on_canvas(plan(behind_frame, big, big, solid), canvas, no_texture, {});
+                backend->draw_on_canvas(plan(before_frame, big, big, solid), canvas, no_texture, {});
+                backend->end_gamma_frame(identity);
+                const Pixels after{backend->read_back(), backend->read_back_extent().width};
+                expect(after, 64, 64, {0, 0, 0, 255}, "depth after the lights: behind" + named);
+                expect(after, 64, 192, {0, 0, 255, 255}, "depth after the lights: before" + named);
+            }
         require(backend->apply_quality({1, false, false}) == 1, "one sample");
         // Without the announcement the depth of the 3D part is gone: refused.
         {
@@ -602,7 +755,7 @@ int main()
             bool rejected = false;
             try
             {
-                backend->finish_world(true);
+                backend->finish_world(true, {}, exact, {});
             }
             catch (const RenderError &)
             {
