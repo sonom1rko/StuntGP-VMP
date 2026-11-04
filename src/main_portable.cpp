@@ -1,0 +1,420 @@
+#include "sgn/host_graphics_page.hpp"
+#include "sgn/host_graphics_settings.hpp"
+#include "sgn/host_frame_trace.hpp"
+#include "sgn/host_presentation_presenter.hpp"
+#include "sgn/host_wide_layout.hpp"
+#include "sgn/platform/host_path.hpp"
+#include "sgn/platform/sdl3_runtime.hpp"
+#include "sgn/platform/sdl3_source_messages.hpp"
+#include "sgn/platform/sdl3_window.hpp"
+#include "sgn/renderer.hpp"
+#include "sgn/source_application_core.hpp"
+#include "sgn/source_application_literals.hpp"
+#include "sgn/source_application_menu_composition.hpp"
+#include "sgn/source_application_menu_services.hpp"
+#include "sgn/source_application_surfaces_late_bound.hpp"
+#include "sgn/source_frontend_initialization.hpp"
+#include "sgn/source_host_pacing.hpp"
+#include "sgn/source_menu_navigation_binding.hpp"
+#include "sgn/source_menu_presentation_backend.hpp"
+#include "sgn/source_native_crt.hpp"
+#include "sgn/source_save_native_persistence.hpp"
+#include <SDL3/SDL.h>
+#include <bit>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+
+// NEW, porting macOS/Linux (Fase 4.6): the game's entry point outside Windows, the source-menu path
+// of src/main.cpp (wWinMain, App, run_source_menu) on an SDL window. The order of the steps is the
+// same: Core before the window, window, window words and surface bridge staged, Composition, the
+// terminal route of every outcome. The inspection viewer and the race harness of main.cpp are not
+// here. The window owner is the App of main.cpp reduced to what the source path keeps.
+namespace
+{
+using namespace sgn;
+struct App
+{
+    std::filesystem::path root;
+    RenderOptions render_options;
+    retail::SourceApplicationLiteralData source_application_literals;
+    HWND window{};
+    std::unique_ptr<Renderer> renderer;
+    std::exception_ptr window_failure;
+    bool source_callbacks_retired{};
+    std::size_t window_callback_depth{};
+    std::unique_ptr<retail::SourceApplicationCore> source_application_core;
+    struct MenuWindowBinding
+    {
+        retail::SourceWindowMessageWords words;
+        retail::SourceApplicationSurfaceServices &surfaces;
+        retail::SourceWindowMessagePlatform &platform;
+        retail::SourceApplicationMenuServices *application{};
+        retail::SourceMenuNavigationBindingChildren *navigation{};
+    };
+    std::optional<MenuWindowBinding> binding;
+    void rethrow_window_failure() const
+    {
+        if (window_failure)
+            std::rethrow_exception(window_failure);
+    }
+    void bind_source_menu_window(retail::SourceApplicationMenuServices &application,
+                                 retail::SourceMenuNavigationBindingChildren &navigation, std::uint32_t &active,
+                                 const std::uint32_t &mode)
+    {
+        if (!window || source_callbacks_retired || window_callback_depth != 0 || window_failure || !binding ||
+            binding->application)
+            throw std::logic_error("Full menu attachment requires its live staged window");
+        const auto words = navigation.window_message_words(active, mode);
+        if (&words.active_61c374 != &binding->words.active_61c374 || &words.mode_61c364 != &binding->words.mode_61c364 ||
+            &words.character_62ddfc != &binding->words.character_62ddfc)
+            throw std::logic_error("Full menu attachment must retain all three staged source word identities");
+        application.require_window_message_binding(navigation, words, binding->surfaces);
+        binding->application = &application;
+        binding->navigation = &navigation;
+    }
+    void retire_source_callbacks_for_final_shutdown()
+    {
+        if (window_callback_depth != 0)
+            throw std::logic_error("Menu callbacks must be withdrawn outside native dispatch");
+        if (binding)
+        {
+            binding->application = nullptr;
+            binding->navigation = nullptr;
+        }
+        source_callbacks_retired = true;
+    }
+    // App::message of main.cpp for the messages the SDL loop produces: 44E6D0 or the full dispatch.
+    std::intptr_t message(const retail::SourceWindowMessage &native)
+    {
+        struct Depth
+        {
+            std::size_t &depth;
+            explicit Depth(std::size_t &d) noexcept : depth(d)
+            {
+                ++depth;
+            }
+            ~Depth() noexcept
+            {
+                --depth;
+            }
+        } borrowed{window_callback_depth};
+        if (!binding || window_failure)
+            return 0;
+        if (source_callbacks_retired && native.id != platform::WM_DESTROY)
+            return binding->platform.default_window_proc(native);
+        if (native.id == platform::WM_SIZE && renderer)
+        {
+            const auto [width, height] = platform::window_client_extent(native.window);
+            renderer->resize(static_cast<unsigned>(width), static_cast<unsigned>(height));
+        }
+        const auto copy = *binding; // references, never word copies
+        return copy.application ? copy.application->dispatch_window_message(native, *copy.navigation,
+                                                                            copy.words.active_61c374,
+                                                                            copy.words.mode_61c364, copy.platform)
+                                : retail::source_window_proc_44e6d0(native, copy.words, copy.surfaces, copy.platform);
+    }
+};
+
+// As main.cpp's SourceMenuUnreconstructed: a receiver the source path must never reach.
+class SourceMenuUnreconstructed final : public retail::SourceApplicationEntryServices,
+                                        public retail::SceneTransitionServices,
+                                        public retail::SourceMainMenuRequiredServices
+{
+    [[noreturn]] static void missing(const char *operation, std::uint32_t identity)
+    {
+        std::ostringstream message;
+        message << "Source menu: unreconstructed " << operation << " (0x" << std::hex << identity << ')';
+        throw FormatError(message.str());
+    }
+
+  public:
+    void show_cursor(bool) override
+    {
+        missing("unexpected cursor receiver", 0x44ea82);
+    }
+    std::uint32_t initialize_window_44e890(const retail::SourceApplicationEntryArguments &) override
+    {
+        missing("unexpected window receiver", 0x44e890);
+    }
+    void invoke(retail::SourceApplicationCall call) override
+    {
+        missing("application operation", static_cast<std::uint32_t>(call));
+    }
+    void perform(retail::SceneOperation call) override
+    {
+        missing("scene operation", static_cast<std::uint32_t>(call));
+    }
+    void select_audio_environment(std::uint32_t) override
+    {
+        missing("audio environment", 0x460af0);
+    }
+    void initialize_menu_viewport(std::uint32_t) override
+    {
+        missing("unexpected viewport receiver", 0x424c30);
+    }
+    void reset_tick_clock() override
+    {
+        missing("unexpected clock receiver", 0x442100);
+    }
+    std::uint32_t create_remaining_page(retail::FrontendState &, std::uint32_t, std::uint32_t kind) override
+    {
+        missing("page factory selector", kind);
+    }
+    void close_remaining_page(retail::FrontendState &, std::uint32_t, std::uint32_t callback) override
+    {
+        missing("page close", callback);
+    }
+    void remaining_page_event(retail::FrontendState &, std::uint32_t, std::uint32_t callback, std::uint32_t,
+                              std::uint32_t) override
+    {
+        missing("page event", callback);
+    }
+    void run_remaining_mode(retail::FrontendState &, std::uint32_t, std::uint32_t entry) override
+    {
+        missing("game mode", entry);
+    }
+};
+class SourceMenuStartupFailure final : public retail::SourceDrawStartupFailure
+{
+    std::string description_;
+
+  public:
+    const char *describe_error_422690(std::uint32_t code) override
+    {
+        std::ostringstream text;
+        text << "Source menu startup error 0x" << std::hex << code;
+        description_ = text.str();
+        return description_.c_str();
+    }
+    [[noreturn]] void exit_44e4a0(const char *description) override
+    {
+        throw FormatError(description ? description : "Source menu startup failed");
+    }
+};
+
+// The game root: SGN_GAME_ROOT, else the first folder at or above the executable with data/retail/wads.
+std::filesystem::path find_root()
+{
+    if (const char *root = std::getenv("SGN_GAME_ROOT"))
+    {
+        if (!std::filesystem::exists(std::filesystem::path(root) / "data/retail/wads"))
+            throw std::runtime_error("data/retail/wads not found in SGN_GAME_ROOT");
+        return root;
+    }
+    auto path = platform::executable_path().parent_path();
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        if (std::filesystem::exists(path / "data/retail/wads"))
+            return path;
+        path = path.parent_path();
+    }
+    throw std::runtime_error("data/retail/wads not found: set SGN_GAME_ROOT to the game folder");
+}
+// configure_source_menu_graphics of main.cpp. What this renderer does not have yet stays off for
+// the session and the settings file keeps its values.
+void configure_graphics(App &app)
+{
+    const auto path = host_graphics::default_path(app.root);
+    if (!host_graphics::load(path))
+        host_graphics_menu::report(app.root, "settings file " + path.string() + " is unreadable; defaults are used");
+    const auto persisted = host_graphics::current();
+    auto session = persisted;
+    session.interpolation = false;
+    session.post_anti_aliasing = host_graphics::PostAntiAliasing::off;
+    session.bloom = false;
+    session.msaa_samples = 1;
+    session.alpha_to_coverage = false;
+    host_graphics_menu::SessionOverrides overrides;
+    overrides.interpolation = true;
+    host_graphics::set(session);
+    host_graphics_menu::begin_session(app.root, persisted, overrides);
+    const auto effective = host_graphics::current();
+    host_wide::set_original_4x3(effective.original_4x3);
+    app.render_options.vsync = effective.vsync;
+    app.render_options.requested_samples = 1;
+    app.render_options.host_graphics = true;
+}
+void record_failure(const std::filesystem::path &path, const char *phase, const std::exception_ptr &failure) noexcept
+{
+    if (!failure)
+        return;
+    try
+    {
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream output(path, std::ios::app);
+        output << phase << ": ";
+        try
+        {
+            std::rethrow_exception(failure);
+        }
+        catch (const retail::SourceHostProcessExit &exit)
+        {
+            output << "source process exit status=" << exit.status << " forced=" << exit.terminate_process;
+        }
+        catch (const std::exception &error)
+        {
+            output << error.what();
+            std::cerr << phase << ": " << error.what() << '\n';
+        }
+        output << '\n';
+    }
+    catch (...)
+    { // Logging cannot replace the retained source outcome.
+    }
+}
+int run_source_menu(App &app, platform::SdlWindowMessageLoop &loop, const retail::SourceApplicationEntryArguments &arguments)
+{
+    auto &core = *app.source_application_core;
+    retail::NativeSourceMenuCrt crt(app.source_application_literals.reference(), core.platform());
+    crt.initialize();
+    PersistenceFileService files(app.root);
+    files.format_card(0); // the install-layout guarantee of main.cpp (R22)
+    retail::SourceSaveNativePersistence save(core, crt, files);
+    retail::SourceFrontendDataStartupImpl data;
+    SourceMenuUnreconstructed remaining;
+    platform::SdlSourceApplicationMessages native_messages(loop, app.window_failure);
+    auto &paced_world = core.frontend().world();
+    const auto paced_words = core.window_words();
+    host_presentation::InterpolatingPresenter presenter(core.frontend(), core.presentation(), app.renderer, core.counter(),
+                                                        host_presentation::presenter_options(false));
+    retail::SourceHostPacedMessages messages(
+        native_messages,
+        retail::SourceHostPacingWorld{paced_world.scene_mode, paced_world.tick_clock,
+                                      paced_world.source_scheduler.fixed_mode_a,
+                                      paced_world.source_scheduler.fixed_mode_b, paced_words.active_61c374,
+                                      paced_words.mode_61c364},
+        core.counter(), app.renderer, &presenter);
+    std::exception_ptr primary, cleanup_error, abandonment_error;
+    std::optional<retail::SourceApplicationEntryResult> ordinary;
+    const auto log = app.root / "reports/source-menu-session.log";
+    const auto retire_callbacks = [&] {
+        app.retire_source_callbacks_for_final_shutdown();
+        if (app.window_failure)
+        {
+            if (!primary)
+                primary = app.window_failure;
+            app.window_failure = {};
+        }
+    };
+    retail::SourceApplicationMenuComposition composition(
+        core, crt, remaining, remaining, files, data, save, remaining,
+        retail::SourceApplicationHostCallbackState{app.window_callback_depth, app.source_callbacks_retired},
+        [&](retail::SourceApplicationMenuServices &application, retail::SourceMainMenuChildren &navigation) {
+            auto words = core.window_words();
+            app.bind_source_menu_window(application, navigation, words.active_61c374, words.mode_61c364);
+        },
+        retire_callbacks);
+    try
+    {
+        ordinary = composition.run(arguments, messages);
+    }
+    catch (...)
+    {
+        primary = std::current_exception();
+    }
+    try
+    {
+        composition.finish_host_lifetime();
+    }
+    catch (...)
+    {
+        cleanup_error = std::current_exception();
+    }
+    if (cleanup_error)
+    {
+        try
+        {
+            app.retire_source_callbacks_for_final_shutdown();
+            composition.abandon_host_menu_lifetime();
+        }
+        catch (...)
+        {
+            abandonment_error = std::current_exception();
+        }
+    }
+    record_failure(log, "source entry", primary);
+    record_failure(log, "cleanup", cleanup_error);
+    record_failure(log, "terminal adapter retirement", abandonment_error);
+    if (primary)
+    {
+        try
+        {
+            std::rethrow_exception(primary);
+        }
+        catch (const retail::SourceHostProcessExit &exit)
+        {
+            if (cleanup_error || abandonment_error)
+                throw FormatError("Source menu exit had an incomplete cleanup; see reports/source-menu-session.log");
+            return std::bit_cast<std::int32_t>(exit.status);
+        }
+    }
+    if (cleanup_error)
+        std::rethrow_exception(cleanup_error);
+    if (abandonment_error)
+        std::rethrow_exception(abandonment_error);
+    if (!ordinary)
+        throw FormatError("Source menu ended without a retained result");
+    return ordinary->source_return_word ? std::bit_cast<std::int32_t>(*ordinary->source_return_word) : 0;
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    try
+    {
+        App app;
+        app.root = find_root();
+        std::filesystem::current_path(app.root); // the source's relative paths start in the game folder
+        std::string command_line;
+        for (int i = 1; i < argc; ++i)
+            command_line += (i > 1 ? " " : "") + std::string(argv[i]);
+        sgn::host_wide::configure({});
+        configure_graphics(app);
+        platform::SdlRuntime video(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+        SourceMenuStartupFailure startup_failure;
+        // Core stages before the window, with the slot the window fills next.
+        constexpr PolygonSubmissionCaptureLimits limits{{{20000, 32u * 1024u * 1024u}, 30000}, 16};
+        static int instance_marker;
+        const auto instance = reinterpret_cast<HINSTANCE>(&instance_marker);
+        app.source_application_core = std::make_unique<retail::SourceApplicationCore>(
+            app.source_application_literals, app.root / "data/retail", retail::NewHostNativeWindowBorrow{instance, app.window},
+            app.renderer, app.window_failure, app.render_options, limits, startup_failure, std::nullopt);
+        platform::SdlWindow window("StuntGP", 1280, 960, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        SDL_RaiseWindow(window.native()); // the focus event starts the passes (active word 61C374)
+        platform::SdlWindowMessageLoop loop(window);
+        app.binding.emplace(App::MenuWindowBinding{app.source_application_core->window_words(),
+                                                   app.source_application_core->surface_bridge(), loop});
+        app.window = reinterpret_cast<HWND>(window.token());
+        loop.set_procedure([&](const retail::SourceWindowMessage &message) {
+            try
+            {
+                return app.message(message);
+            }
+            catch (...)
+            {
+                if (!app.window_failure)
+                    app.window_failure = std::current_exception();
+                return std::intptr_t{};
+            }
+        });
+        const auto result = run_source_menu(app, loop,
+                                            {reinterpret_cast<std::uintptr_t>(instance), 0, 1, command_line.c_str()});
+        app.rethrow_window_failure();
+        app.binding.reset();
+        app.source_application_core.reset(); // source GPU/input borrowers before Renderer
+        app.renderer.reset();
+        return result;
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
