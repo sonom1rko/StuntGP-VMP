@@ -7,6 +7,7 @@
 #include "sgn/platform/sdl3_runtime.hpp"
 #include "sgn/platform/sdl3_source_messages.hpp"
 #include "sgn/platform/sdl3_window.hpp"
+#include "sgn/render/backend_select.hpp"
 #include "sgn/renderer.hpp"
 #include "sgn/source_application_core.hpp"
 #include "sgn/source_application_literals.hpp"
@@ -446,7 +447,8 @@ int main(int argc, char **argv)
         app.source_application_core = std::make_unique<retail::SourceApplicationCore>(
             app.source_application_literals, app.root / "data/retail", retail::NewHostNativeWindowBorrow{instance, app.window},
             app.renderer, app.window_failure, app.render_options, limits, startup_failure, std::nullopt);
-        platform::SdlWindow window("StuntGP", 1280, 960, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        platform::SdlWindow window("StuntGP", 1280, 960,
+                                  render::window_flags() | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         SDL_RaiseWindow(window.native()); // the focus event starts the passes (active word 61C374)
         platform::SdlWindowMessageLoop loop(window);
         app.binding.emplace(App::MenuWindowBinding{app.source_application_core->window_words(),

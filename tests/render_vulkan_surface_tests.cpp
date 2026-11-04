@@ -364,9 +364,11 @@ int main()
             backend->end_gamma_frame(identity);
             expect(screen.shown(surface), 4, 4, {255, 255, 255, 255}, "MSAA surface");
             backend->destroy_surface(surface);
-            require(backend->apply_quality({3, false, false}) == 2, "three samples come down to two");
+            // The highest count at or below the request: two where the device has it, else one (lavapipe).
+            const auto lowered = backend->apply_quality({3, false, false});
+            require(lowered == 1 || lowered == 2, "three samples come down: " + std::to_string(lowered));
             image = screen.frame({plan(frame, size, size, state)}, identity);
-            expect(image, 4, 4, {255, 255, 255, 255}, "two samples");
+            expect(image, 4, 4, {255, 255, 255, 255}, "a lowered count");
         }
         // Alpha-to-coverage: an alpha-tested draw under MSAA keeps partial coverage at the threshold.
         {

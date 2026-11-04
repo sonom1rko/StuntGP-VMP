@@ -182,7 +182,7 @@ class Renderer
     Renderer(HWND window, RenderOptions options);
 #if !defined(_WIN32)
     // NEW, porting macOS/Linux (Fase 4.5): on an existing backend (the tests' offscreen one). The
-    // form above opens the Vulkan backend on the SDL window whose token is `window`.
+    // form above opens the selected backend (backend_select.hpp) on the SDL window of `window`.
     Renderer(std::unique_ptr<render::IRenderBackend>, HWND window, RenderOptions);
 #endif
     ~Renderer();

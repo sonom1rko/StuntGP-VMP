@@ -19,10 +19,7 @@ struct SDL_Window;
 // presentation on the GPU.
 namespace sgn::render
 {
-struct VulkanError : std::runtime_error
-{
-    explicit VulkanError(const std::string &what) : std::runtime_error(what) {}
-};
+using VulkanError = RenderError;
 struct VulkanOptions
 {
     // The Khronos validation layer, when it is installed (SGN_VULKAN_VALIDATION=1 also enables it).

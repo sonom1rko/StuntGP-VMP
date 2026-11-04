@@ -126,6 +126,9 @@ endif()
 # Fase 4.4/4.7: one shader source. The HLSL lives in host_shader_text.hpp, shared with the D3D12 code;
 # sgn_shader_text writes each variant and glslang's HLSL front end compiles it to SPIR-V.
 find_program(SGN_GLSLANG NAMES glslangValidator glslang REQUIRED)
+if(APPLE)
+  find_program(SGN_SPIRV_CROSS NAMES spirv-cross REQUIRED) # brew install spirv-cross
+endif()
 set(sgn_shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${sgn_shader_dir})
 add_executable(sgn_shader_text tools/porting/shader_text.cpp)
@@ -146,6 +149,17 @@ function(sgn_shader_stage variant entry stage array)
             ${sgn_shader_dir}/${variant}.hlsl -o ${sgn_shader_dir}/${array}.h
     DEPENDS ${sgn_shader_dir}/${variant}.hlsl VERBATIM)
   list(APPEND sgn_shader_headers ${sgn_shader_dir}/${array}.h)
+  if(APPLE)
+    # Fase 4.7: the same SPIR-V to MSL. Binding numbers stay the indices of the Metal argument tables.
+    add_custom_command(OUTPUT ${sgn_shader_dir}/${array}_msl.h
+      COMMAND ${SGN_GLSLANG} ${sgn_glslang_flags} ${ARGN} -e ${entry} -S ${stage}
+              ${sgn_shader_dir}/${variant}.hlsl -o ${sgn_shader_dir}/${array}.spv
+      COMMAND ${SGN_SPIRV_CROSS} ${sgn_shader_dir}/${array}.spv --msl --msl-version 20400 --msl-decoration-binding
+              --output ${sgn_shader_dir}/${array}.metal
+      COMMAND sgn_shader_text --embed ${array}_msl ${sgn_shader_dir}/${array}.metal ${sgn_shader_dir}/${array}_msl.h
+      DEPENDS ${sgn_shader_dir}/${variant}.hlsl VERBATIM)
+    list(APPEND sgn_shader_headers ${sgn_shader_dir}/${array}_msl.h)
+  endif()
   set(sgn_shader_headers ${sgn_shader_headers} PARENT_SCOPE)
 endfunction()
 sgn_shader_stage(polygon vs vert sgn_polygon_vs)
@@ -183,10 +197,30 @@ endif()
 # Fase 4.5: the Renderer of the source menu and the race on the backend, with the capture-side
 # libraries it validates submissions with (on Windows they belong to the runtime block).
 include(cmake/host_graphics.cmake)
-add_library(sgn_renderer_portable STATIC src/renderer_portable.cpp src/polygon_submission.cpp
+add_library(sgn_renderer_portable STATIC src/renderer_portable.cpp src/render/backend_select.cpp src/polygon_submission.cpp
   src/polygon_device_context.cpp src/host_texture_upscale_d3d12.cpp)
 target_link_libraries(sgn_renderer_portable PUBLIC sgn_render_vulkan polygon_command_capture retail_device_setup
   host_graphics host_wide_layout host_texture_upscale)
+if(APPLE)
+  # Fase 4.7: Metal beside Vulkan. Objective-C++ through the C++ rule, so the project's flags apply.
+  add_library(sgn_render_metal STATIC src/render/metal_backend.mm)
+  set_source_files_properties(src/render/metal_backend.mm PROPERTIES LANGUAGE CXX
+    COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+  target_link_libraries(sgn_render_metal PUBLIC project_options sgn_platform_sdl3 polygon_plan host_texture_upscale
+    "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+  target_include_directories(sgn_render_metal PRIVATE ${sgn_shader_dir})
+  add_dependencies(sgn_render_metal sgn_polygon_shaders)
+  target_link_libraries(sgn_renderer_portable PUBLIC sgn_render_metal)
+  if(BUILD_TESTING)
+    # The same test sources and reference pixels as Vulkan, under Metal's debug layer.
+    foreach(sgn_test polygon texture surface)
+      add_executable(render_metal_${sgn_test}_tests tests/render_vulkan_${sgn_test}_tests.cpp tests/support/metal_as_vulkan.cpp)
+      target_link_libraries(render_metal_${sgn_test}_tests PRIVATE sgn_render_metal)
+      add_test(NAME render_metal_${sgn_test}_contracts COMMAND render_metal_${sgn_test}_tests)
+      set_tests_properties(render_metal_${sgn_test}_contracts PROPERTIES ENVIRONMENT "MTL_DEBUG_LAYER=1")
+    endforeach()
+  endif()
+endif()
 if(BUILD_TESTING)
   add_executable(renderer_portable_tests tests/renderer_portable_tests.cpp)
   target_link_libraries(renderer_portable_tests PRIVATE sgn_renderer_portable)

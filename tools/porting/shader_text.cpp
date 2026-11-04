@@ -1,6 +1,7 @@
 #include "sgn/host_shader_text.hpp"
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 // NEW, porting macOS/Linux (Fase 4.7): writes one HLSL variant of host_shader_text.hpp for the build
@@ -47,6 +48,17 @@ int main(int argc, char **argv)
 {
     try
     {
+        // --embed <name> <input> <output>: a text file as a C++ string, for the MSL of the Metal backend.
+        if (argc == 5 && std::string(argv[1]) == "--embed")
+        {
+            std::ifstream input(argv[3], std::ios::binary);
+            const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+            if (text.empty())
+                throw std::runtime_error("empty MSL");
+            std::ofstream(argv[4], std::ios::binary)
+                << "static const char " << argv[2] << "[] = R\"sgnmsl(" << text << ")sgnmsl\";\n";
+            return 0;
+        }
         if (argc != 3)
             throw std::runtime_error("usage: shader_text <variant> <output>");
         const std::string name(argv[1]);

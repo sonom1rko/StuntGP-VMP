@@ -6,7 +6,7 @@
 #include "sgn/host_wide_layout.hpp"
 #include "sgn/polygon_plan.hpp"
 #include "sgn/polygon_submission.hpp"
-#include "sgn/render/vulkan_backend.hpp"
+#include "sgn/render/backend_select.hpp"
 #include <algorithm>
 #include <mutex>
 #include <thread>
@@ -392,9 +392,7 @@ struct Renderer::Impl
 };
 
 Renderer::Renderer(HWND window, RenderOptions options)
-    : Renderer(render::make_vulkan_window_backend(reinterpret_cast<SDL_Window *>(window),
-                                                  render::VulkanOptions{options.debug}),
-               window, options)
+    : Renderer(render::make_window_backend(reinterpret_cast<SDL_Window *>(window), options.debug), window, options)
 {
 }
 Renderer::Renderer(std::unique_ptr<render::IRenderBackend> backend, HWND window, RenderOptions options)

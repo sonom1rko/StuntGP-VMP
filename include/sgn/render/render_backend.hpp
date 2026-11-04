@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,10 @@
 // adds textures, 4.4 draws planned frames, 4.5 keeps finished images and presents them.
 namespace sgn::render
 {
+struct RenderError : std::runtime_error
+{
+    explicit RenderError(const std::string &what) : std::runtime_error(what) {}
+};
 struct RenderExtent
 {
     std::uint32_t width{}, height{};
