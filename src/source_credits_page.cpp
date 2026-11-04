@@ -6,7 +6,10 @@
 #include "sgn/race_session.hpp"
 #include "sgn/frontend_page_words.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <span>
+#include <string_view>
 namespace sgn::retail
 {
 namespace
@@ -40,6 +43,8 @@ Word initialize_credits_452940(FrontendState &f, Word page, SourceNavigationPage
     pages.page_event(f, retained, 22, 0);
     return 1;
 }
+constexpr std::array<std::string_view, 3> port_credits{"Codice del port: Claude", "Controllo qualit\xE0 codice port: sonom1rko",
+                                                       "Port iniziale a DirectX 12: Dreiji"};
 void draw_credits_452ac0(FrontendState &f)
 {
     // 438950 multiplies the supplied1.25 by PE literal46E49C (16.0).
@@ -56,6 +61,15 @@ void draw_credits_452ac0(FrontendState &f)
         queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, 0x3fa00000,
                                    0xffffffff, 3, 0);
         y = vehicle_f32(double(y) + double(spacing)); // 452B10..452B1D, after submission
+    }
+    // NEW HOST: who made this port, under the source's list, whose lines do not move. Latin-1, as the
+    // language strings, with their terminator.
+    for (const std::string_view line : port_credits)
+    {
+        const auto bytes = std::span(reinterpret_cast<const std::uint8_t *>(line.data()), line.size() + 1);
+        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, 0x3fa00000,
+                                   0xffffffff, 3, 0);
+        y = vehicle_f32(double(y) + double(spacing));
     }
 }
 } // namespace
