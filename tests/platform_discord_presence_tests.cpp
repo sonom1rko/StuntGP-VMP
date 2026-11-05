@@ -171,13 +171,13 @@ int main()
     {
         FakeDiscord discord(socket_path);
         DiscordPresence presence("123", 20, 300);
-        presence.set(DiscordActivity{"a", ""});
+        presence.set(DiscordActivity{"first", ""});
         require(discord.wait_for(2), "first activity at once");
-        presence.set(DiscordActivity{"b", ""});
-        presence.set(DiscordActivity{"c", ""});
+        presence.set(DiscordActivity{"second", ""});
+        presence.set(DiscordActivity{"third", ""});
         std::this_thread::sleep_for(100ms);
         require(discord.messages().size() == 2, "no update before its time");
-        require(discord.wait_for(3) && has(discord.messages().at(2).json, R"("details":"c")"), "then the last value");
+        require(discord.wait_for(3) && has(discord.messages().at(2).json, R"("details":"third")"), "then the last value");
     }
     // Discord leaves and comes back: the activity is shown again.
     {
