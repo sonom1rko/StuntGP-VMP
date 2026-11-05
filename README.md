@@ -11,7 +11,7 @@ StuntGP Ported on MacOS (ARM64) and Linux (x86, ARM) using Metal Graphics API, a
 >VULKAN 1.3 AND ABOVE IS REQUIRED FOR LINUX BUILD, ARM PROCESSOR IS REQUIRED FOR MACOS PORT.
 
 # Special Thanks to:
-Dreiji: Original porter for the DirectX12 Port
+Dreiji: Original porter for the DirectX12 Port\
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
 # Next Plans:
