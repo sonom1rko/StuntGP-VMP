@@ -181,6 +181,11 @@ void apply(Settings &s, std::string_view key, std::string_view value)
         if (parse_bool(value, b))
             s.smooth_effects = b;
     }
+    else if (key == "discord_presence")
+    {
+        if (parse_bool(value, b))
+            s.discord_presence = b;
+    }
     else if (key == "texture_sharpness")
     {
         std::int32_t v{};
@@ -307,7 +312,8 @@ bool save(const std::filesystem::path &path, const Settings &value) noexcept
              << "texture_sharpness=" << s.texture_sharpness << "\n"
              << "smooth_magnification=" << (s.smooth_magnification ? 1 : 0) << "\n"
              << "bloom=" << (s.bloom ? 1 : 0) << "\n"
-             << "smooth_effects=" << (s.smooth_effects ? 1 : 0) << "\n";
+             << "smooth_effects=" << (s.smooth_effects ? 1 : 0) << "\n"
+             << "discord_presence=" << (s.discord_presence ? 1 : 0) << "\n";
         std::error_code error;
         std::filesystem::create_directories(path.parent_path(), error);
         if (error)

@@ -558,7 +558,17 @@ if(APPLE)
 else()
   target_link_libraries(StuntGP PRIVATE project_options -Wl,--start-group ${sgn_game_libraries} -Wl,--end-group)
 endif()
+# Discord Rich Presence: an empty id leaves it out at run time.
+set(SGN_DISCORD_CLIENT_ID "1567966717899178024" CACHE STRING "Discord application id for Rich Presence")
+add_library(sgn_discord_presence STATIC src/platform/discord_presence.cpp)
+target_link_libraries(sgn_discord_presence PUBLIC project_options Threads::Threads)
+target_link_libraries(StuntGP PRIVATE sgn_discord_presence)
+set_source_files_properties(src/main_portable.cpp PROPERTIES
+  COMPILE_DEFINITIONS "SGN_DISCORD_CLIENT_ID=\"${SGN_DISCORD_CLIENT_ID}\"")
 if(BUILD_TESTING)
+  add_executable(platform_discord_presence_tests tests/platform_discord_presence_tests.cpp)
+  target_link_libraries(platform_discord_presence_tests PRIVATE sgn_discord_presence)
+  add_test(NAME platform_discord_presence_contracts COMMAND platform_discord_presence_tests)
   add_executable(platform_win32_crt_compat_tests tests/platform_win32_crt_compat_tests.cpp
     src/platform/win32_crt_compat.cpp src/platform/host_path.cpp src/platform/win32_error_posix.cpp)
   target_link_libraries(platform_win32_crt_compat_tests PRIVATE sgn_platform_sdl3)

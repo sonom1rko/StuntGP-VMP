@@ -1,4 +1,5 @@
 #include "sgn/source_credits_page.hpp"
+#include "sgn/host_graphics_menu_model.hpp"
 #include "sgn/source_main_page.hpp"
 #include "sgn/source_title_page.hpp"
 #include "sgn/source_frontend_packed_word.hpp"
@@ -8,8 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <span>
-#include <string_view>
 namespace sgn::retail
 {
 namespace
@@ -43,8 +42,9 @@ Word initialize_credits_452940(FrontendState &f, Word page, SourceNavigationPage
     pages.page_event(f, retained, 22, 0);
     return 1;
 }
-constexpr std::array<std::string_view, 3> port_credits{"Codice del port: Claude", "Controllo qualit\xE0 codice port: sonom1rko",
-                                                       "Port iniziale a DirectX 12: Dreiji"};
+constexpr Word port_credit_scale = 0x3f400000; // 0.75; the source's lines use 1.25
+constexpr double port_credit_spacing = 12.0;
+constexpr float port_credit_top = 438.0f; // the OK button ends at 432
 void draw_credits_452ac0(FrontendState &f)
 {
     // 438950 multiplies the supplied1.25 by PE literal46E49C (16.0).
@@ -62,14 +62,18 @@ void draw_credits_452ac0(FrontendState &f)
                                    0xffffffff, 3, 0);
         y = vehicle_f32(double(y) + double(spacing)); // 452B10..452B1D, after submission
     }
-    // NEW HOST: who made this port, under the source's list, whose lines do not move. Latin-1, as the
-    // language strings, with their terminator.
-    for (const std::string_view line : port_credits)
+    // NEW HOST: who made this port, in the game's language, under the OK button, where the page is free:
+    // the source's lines do not move.
+    y = port_credit_top;
+    const auto &language = host_graphics_menu::language_for_flag(f.source.source_word(0x5e37b8));
+    for (unsigned line = 0; line < 3; ++line)
     {
-        const auto bytes = std::span(reinterpret_cast<const std::uint8_t *>(line.data()), line.size() + 1);
-        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, 0x3fa00000,
+        std::array<std::uint8_t, 96> buffer;
+        const auto bytes =
+            host_graphics_menu::Latin1Text(buffer).append(host_graphics_menu::port_credit(language, line)).finish();
+        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, port_credit_scale,
                                    0xffffffff, 3, 0);
-        y = vehicle_f32(double(y) + double(spacing));
+        y = vehicle_f32(double(y) + port_credit_spacing);
     }
 }
 } // namespace

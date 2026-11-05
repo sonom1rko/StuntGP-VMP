@@ -1,8 +1,10 @@
+#include "sgn/host_graphics_menu_model.hpp"
 #include "sgn/host_graphics_page.hpp"
 #include "sgn/host_graphics_settings.hpp"
 #include "sgn/host_frame_trace.hpp"
 #include "sgn/host_presentation_presenter.hpp"
 #include "sgn/host_wide_layout.hpp"
+#include "sgn/platform/discord_presence.hpp"
 #include "sgn/platform/host_path.hpp"
 #include "sgn/platform/sdl3_runtime.hpp"
 #include "sgn/platform/sdl3_source_messages.hpp"
@@ -22,6 +24,7 @@
 #include "sgn/source_save_native_persistence.hpp"
 #include <SDL3/SDL.h>
 #include <bit>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -127,6 +130,75 @@ struct App
 // NEW HOST (R24) display modes on SDL, at main.cpp's safe point: before every PeekMessage of 44EA60,
 // outside a source frame. Borderless and exclusive are both the desktop-sized fullscreen window here;
 // Alt+Enter is Controller::toggle. Size changes then follow the path of any resize.
+// What Discord shows, from values of the game that are only read here: the screen and, in a race, the
+// track. Empty id or the setting off: nothing is shown.
+class DiscordStatus
+{
+    platform::DiscordPresence presence_;
+    const retail::RaceSessionState &world_;
+    retail::FrontendSourceStorage &frontend_;
+    retail::FrontendLanguageStrings strings_;
+    std::uint32_t scene_{~0u}, flag_{};
+    bool enabled_{};
+    std::string script_;
+    std::chrono::steady_clock::time_point first_update_{std::chrono::steady_clock::now() + std::chrono::seconds(4)};
+
+    std::string track_name() const
+    {
+        constexpr std::string_view prefix = "TRACK";
+        constexpr std::uint32_t first_name = 440, tracks = 24; // feText_TrackName01..24
+        if (!script_.starts_with(prefix))
+            return {};
+        const auto number = std::strtoul(script_.c_str() + prefix.size(), nullptr, 10);
+        if (number < 1 || number > tracks)
+            return {};
+        const auto id = retail::frontend_language_text_441170(strings_, first_name + std::uint32_t(number) - 1);
+        std::string utf8; // the language strings are Latin-1
+        for (const auto c : retail::resolve_frontend_language_text(strings_, id))
+        {
+            if (c == 0)
+                break;
+            if (c >= 0x80)
+                utf8.push_back(char(0xc0 | c >> 6));
+            utf8.push_back(c >= 0x80 ? char(0x80 | (c & 0x3f)) : char(c));
+        }
+        return utf8;
+    }
+
+  public:
+    DiscordStatus(const retail::RaceSessionState &world, retail::FrontendSourceStorage &frontend)
+        : presence_(SGN_DISCORD_CLIENT_ID), world_(world), frontend_(frontend), strings_(frontend.language_strings())
+    {
+    }
+    void update()
+    {
+        const bool enabled = *SGN_DISCORD_CLIENT_ID && host_graphics::current().discord_presence;
+        const auto scene = world_.scene_mode;
+        const auto flag = frontend_.source_word(0x5e37b8); // the language the menus are in
+        // The menus load the player's language in their first moments.
+        if (std::chrono::steady_clock::now() < first_update_)
+            return;
+        std::string script(world_.boot_config.level_script.data());
+        if (enabled == enabled_ && scene == scene_ && flag == flag_ && script == script_)
+            return;
+        enabled_ = enabled;
+        scene_ = scene;
+        flag_ = flag;
+        script_ = std::move(script);
+        if (!enabled)
+        {
+            presence_.set(std::nullopt);
+            return;
+        }
+        const auto &language = host_graphics_menu::language_for_flag(flag);
+        const auto text = [](std::u8string_view value) { return std::string(value.begin(), value.end()); };
+        // The tables hold UTF-8, which is what Discord reads.
+        if (scene == 1)
+            presence_.set(platform::DiscordActivity{text(host_graphics_menu::presence_race(language)), track_name()});
+        else
+            presence_.set(platform::DiscordActivity{text(host_graphics_menu::presence_menu(language)), {}});
+    }
+};
 class DisplayModeMessages final : public retail::SourceApplicationMessages
 {
     retail::SourceApplicationMessages &native_;
@@ -135,9 +207,12 @@ class DisplayModeMessages final : public retail::SourceApplicationMessages
     host_graphics::DisplayMode last_fullscreen_{host_graphics::DisplayMode::borderless};
     std::uint64_t revision_seen_{~std::uint64_t{0}};
     bool toggle_held_{};
+    DiscordStatus *discord_{};
 
     void poll()
     {
+        if (discord_)
+            discord_->update();
         const auto *keys = SDL_GetKeyboardState(nullptr);
         const bool toggle = (SDL_GetModState() & SDL_KMOD_ALT) != 0 && keys[SDL_SCANCODE_RETURN];
         if (toggle && !toggle_held_)
@@ -163,8 +238,8 @@ class DisplayModeMessages final : public retail::SourceApplicationMessages
 
   public:
     DisplayModeMessages(retail::SourceApplicationMessages &native, SDL_Window *window,
-                        const SourceMenuPresentationBackend &presentation) noexcept
-        : native_(native), window_(window), presentation_(presentation)
+                        const SourceMenuPresentationBackend &presentation, DiscordStatus *discord) noexcept
+        : native_(native), window_(window), presentation_(presentation), discord_(discord)
     {
     }
     bool peek_removed() override
@@ -375,7 +450,8 @@ int run_source_menu(App &app, platform::SdlWindow &window, platform::SdlWindowMe
     const auto paced_words = core.window_words();
     host_presentation::InterpolatingPresenter presenter(core.frontend(), core.presentation(), app.renderer, core.counter(),
                                                         host_presentation::presenter_options(host_graphics::current().interpolation));
-    DisplayModeMessages display_messages(native_messages, window.native(), core.presentation());
+    DiscordStatus discord(paced_world, core.frontend().source);
+    DisplayModeMessages display_messages(native_messages, window.native(), core.presentation(), &discord);
     retail::SourceHostPacedMessages messages(
         display_messages,
         retail::SourceHostPacingWorld{paced_world.scene_mode, paced_world.tick_clock,
