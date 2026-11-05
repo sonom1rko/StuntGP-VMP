@@ -15,5 +15,5 @@ Dreiji: Original porter for the DirectX12 Port
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
 # FAQ:
-What happend to StuntGP-Unix?
-StuntGP-Unix has been archived as a repository and will not be manteined by me. this method is much easier.
+### What happend to StuntGP-Unix?
+> StuntGP-Unix has been archived as a repository and will not be manteined by me. this method is much easier.
