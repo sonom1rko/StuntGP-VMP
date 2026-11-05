@@ -15,9 +15,9 @@ Dreiji: Original porter for the DirectX12 Port
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
 # Next Plans:
-- [ ] Full Documentation of the code.\
-- [ ] Translation of comments in the code.\
-- [ ] Code Optimization.\
+- [ ] Full Documentation of the code.
+- [ ] Translation of comments in the code.
+- [ ] Code Optimization.
 - [ ] Hand drawn upscaling of HUD, Buttons, Fonts.
 
 # FAQ:
