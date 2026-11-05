@@ -1,11 +1,12 @@
-# Riconoscimenti
+# Credits
 
-**Stunt GP** è stato sviluppato da Team17; i riconoscimenti originali sono nella pagina dei crediti del gioco.
+**Stunt GP** was developed by Team17
 
-## Questo progetto
+## Project VMP
 
-| Ruolo | Nome |
-|---|---|
-| Codice del port | Claude |
-| Controllo qualità codice port | sonom1rko |
-| Port iniziale a DirectX 12 | Dreiji |
+| Tasks                                                               | Name      |
+|---------------------------------------------------------------------|-----------|
+| Initial DX12 port and fully decompiled source code                  | Dreiji    |
+| Ported Rendering, Audio, CPP, Snakestorm Bug Fix                    | Claude    |
+| Vulkan port quality control, Prompting, Bug Fixes, RPC and Icon Art | sonom1rko |
+| Documentation, General Help, and fun                                | Trickstart Community|

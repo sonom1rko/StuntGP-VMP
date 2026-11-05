@@ -42,10 +42,10 @@ Word initialize_credits_452940(FrontendState &f, Word page, SourceNavigationPage
     pages.page_event(f, retained, 22, 0);
     return 1;
 }
-// NEW HOST: the source's sixteen lines (scale 1.25, 20 apart, from 80) and the three of the port all
+// NEW HOST: the source's sixteen lines (scale 1.25, 20 apart, from 80) and the four of the port all
 // between the title, which ends at 68, and the OK button, which starts at 401.
 constexpr Word credit_scale = 0x3f900000; // 1.125
-constexpr double credit_spacing = 17.0;
+constexpr double credit_spacing = 16.0;
 constexpr float credit_top = 74.0f;
 void draw_credits_452ac0(FrontendState &f)
 {
@@ -60,9 +60,9 @@ void draw_credits_452ac0(FrontendState &f)
                                    0xffffffff, 3, 0);
         y = vehicle_f32(double(y) + credit_spacing); // 452B10..452B1D, after submission
     }
-    // NEW HOST: who made this port, in the game's language: the DirectX 12 port came first.
+    // NEW HOST: who made this port, in the game's language; the text of CREDITS.md.
     const auto &language = host_graphics_menu::language_for_flag(f.source.source_word(0x5e37b8));
-    for (const unsigned line : {2u, 0u, 1u})
+    for (unsigned line = 0; line < 4; ++line)
     {
         std::array<std::uint8_t, 96> buffer;
         const auto bytes =
