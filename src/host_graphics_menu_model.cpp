@@ -225,6 +225,9 @@ void change(Row row, int direction)
     case Row::smooth_effects:
         s.smooth_effects = !s.smooth_effects;
         break;
+    case Row::discord_presence:
+        s.discord_presence = !s.discord_presence;
+        break;
     case Row::reset:
         s = Settings{};
         consume_all_overrides();
@@ -256,6 +259,7 @@ std::span<const Settings> value_variants()
         v[3].smooth_magnification = true;
         v[3].bloom = true;
         v[3].smooth_effects = false;
+        v[3].discord_presence = false;
         v[4].smooth_magnification = false; // defaults already cover the other state
         v[14].texture_sharpness = -3;
         v[15].texture_sharpness = 3;
@@ -283,11 +287,13 @@ struct Language
 {
     std::u8string_view catalog_name; // LANGUAGE NAME column, as 440AE0 stores it
     std::u8string_view options_row, options_help, title, back, on, off, separator;
-    std::array<std::u8string_view, row_count> labels, helps;
+    std::array<std::u8string_view, row_storage_count> labels, helps;
     std::array<std::u8string_view, 3> display_modes; // windowed, fullscreen windowed (borderless), exclusive
     std::u8string_view widescreen, original_4x3, original, trilinear, anisotropic;
     std::u8string_view mipmaps_note; // short pause-panel note under the rows
     std::u8string_view advanced;     // R29: pause row in CAMERA's slot (<= 11 bytes)
+    std::array<std::u8string_view, 4> port_credits;
+    std::u8string_view presence_menu, presence_race;
 };
 namespace
 {
@@ -303,7 +309,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"DISPLAY MODE",  u8"INTERPOLATE", u8"VSYNC",        u8"ASPECT",      u8"ANTI-ALIAS",
       u8"FILTERING",     u8"MIPMAPS",     u8"ALPHA-TO-COV", u8"FXAA",        u8"SMOOTH GRAD.",
       u8"TEXTURE EDGES", u8"FRAME LIMIT", u8"LOW LATENCY",  u8"HQ TEXTURES", u8"SHARP HUD",
-      u8"SHARPNESS",     u8"SMOOTH ZOOM", u8"GLOW",         u8"SMOOTH FX",   u8"RESET TO DEFAULTS"},
+      u8"SHARPNESS",     u8"SMOOTH ZOOM", u8"GLOW",         u8"SMOOTH FX",   u8"DISCORD",
+      u8"RESET TO DEFAULTS"},
      {u8"Window, borderless fullscreen or exclusive fullscreen.",
       u8"Smooth motion on high refresh rate displays.",
       u8"Synchronise frames with the display to prevent tearing.",
@@ -323,6 +330,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Higher quality filtering for magnified textures.",
       u8"Glow around the game's lights, trails and flares.",
       u8"Trails, particles and shadows move at display rate.",
+      u8"Show the current track on your Discord profile.",
       u8"Restore the recommended graphics settings."},
      {u8"WINDOW", u8"BORDERLESS", u8"EXCLUSIVE"},
      u8"WIDE",
@@ -331,7 +339,13 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINEAR",
      u8"ANISO",
      u8"TAKES EFFECT ON THE NEXT TRACK",
-     u8"ADVANCED"},
+     u8"ADVANCED",
+     {u8"Initial DX12 port and fully decompiled source code: Dreiji",
+      u8"Ported Rendering, Audio, CPP, Snakestorm Bug Fix: Claude",
+      u8"Vulkan port quality control, Prompting, Bug Fixes, RPC and Icon Art: sonom1rko",
+      u8"Documentation, General Help, and fun: Trickstart Community"},
+     u8"In the menus",
+     u8"Racing"},
     {u8"Nederlands",
      u8"GRAFISCHE OPTIES",
      u8"Pas moderne beeld- en kwaliteitsinstellingen aan.",
@@ -343,7 +357,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"WEERGAVE",      u8"INTERPOLATIE", u8"VSYNC",         u8"FORMAAT",      u8"ANTI-ALIAS",
       u8"FILTER",        u8"MIPMAPS",      u8"ALPHA-TO-COV",  u8"FXAA",         u8"KLEURVERLOOP",
       u8"TEXTUURRANDEN", u8"FPS-LIMIET",   u8"LAGE LATENTIE", u8"HQ-TEXTUREN",  u8"SCHERPE HUD",
-      u8"SCHERPTE",      u8"ZACHTE ZOOM",  u8"GLOED",         u8"VLOEIENDE FX", u8"STANDAARDWAARDEN"},
+      u8"SCHERPTE",      u8"ZACHTE ZOOM",  u8"GLOED",         u8"VLOEIENDE FX", u8"DISCORD",
+      u8"STANDAARDWAARDEN"},
      {u8"Venster, randloos volledig scherm of exclusief.",
       u8"Vloeiende beweging op schermen met hoge verversing.",
       u8"Synchroniseer beelden met het scherm tegen beeldscheuring.",
@@ -363,6 +378,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Betere filtering voor vergrote texturen.",
       u8"Gloed rond lichten, sporen en flitsen van het spel.",
       u8"Sporen, deeltjes en schaduwen bewegen op schermfrequentie.",
+      u8"Toon het huidige circuit op je Discord-profiel.",
       u8"Herstel de aanbevolen grafische instellingen."},
      {u8"VENSTER", u8"RANDLOOS", u8"EXCLUSIEF"},
      u8"BREED",
@@ -371,7 +387,13 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINEAIR",
      u8"ANISO",
      u8"ACTIEF VANAF DE VOLGENDE BAAN",
-     u8"GEAVANCEERD"},
+     u8"GEAVANCEERD",
+     {u8"Eerste DX12-port en volledig gedecompileerde broncode: Dreiji",
+      u8"Port van rendering, audio, CPP, Snakestorm-bugfix: Claude",
+      u8"Kwaliteitscontrole Vulkan-port, prompts, bugfixes, RPC en icoon: sonom1rko",
+      u8"Documentatie, algemene hulp en plezier: Trickstart Community"},
+     u8"In de menu's",
+     u8"Aan het racen"},
     {u8"Deutsch",
      u8"GRAFIK",
      u8"Moderne Grafik- und Bildqualität einstellen.",
@@ -383,7 +405,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"ANZEIGE",      u8"ZWISCHENBILD", u8"VSYNC",         u8"FORMAT",      u8"ANTI-ALIAS",
       u8"TEXTURFILTER", u8"MIPMAPS",      u8"ALPHA-TO-COV",  u8"FXAA",        u8"FARBVERLÄUFE",
       u8"TEXTURKANTEN", u8"FPS-LIMIT",    u8"NIEDR. LATENZ", u8"HQ-TEXTUREN", u8"SCHARFES HUD",
-      u8"SCHÄRFE",      u8"WEICHER ZOOM", u8"LEUCHTEN",      u8"FLÜSSIGE FX", u8"STANDARDWERTE"},
+      u8"SCHÄRFE",      u8"WEICHER ZOOM", u8"LEUCHTEN",      u8"FLÜSSIGE FX", u8"DISCORD",
+      u8"STANDARDWERTE"},
      {u8"Fenster, randloses Vollbild oder exklusives Vollbild.",
       u8"Flüssige Bewegung bei hoher Bildwiederholrate.",
       u8"Synchronisiert Bilder mit dem Bildschirm gegen Bildrisse.",
@@ -403,6 +426,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Bessere Filterung für vergrößerte Texturen.",
       u8"Leuchten um Lichter, Spuren und Blendeffekte des Spiels.",
       u8"Spuren, Partikel und Schatten mit Bildwiederholrate.",
+      u8"Zeigt die aktuelle Strecke in deinem Discord-Profil.",
       u8"Stellt die empfohlenen Grafikeinstellungen wieder her."},
      {u8"FENSTER", u8"RAHMENLOS", u8"EXKLUSIV"},
      u8"BREIT",
@@ -411,7 +435,13 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINEAR",
      u8"ANISO",
      u8"WIRKT AB DER NÄCHSTEN STRECKE",
-     u8"ERWEITERT"},
+     u8"ERWEITERT",
+     {u8"Erste DX12-Portierung und komplett dekompilierter Quellcode: Dreiji",
+      u8"Portierung von Rendering, Audio, CPP, Snakestorm-Bugfix: Claude",
+      u8"Qualitätskontrolle Vulkan-Port, Prompts, Bugfixes, RPC und Icon: sonom1rko",
+      u8"Dokumentation, allgemeine Hilfe und Spaß: Trickstart Community"},
+     u8"In den Menüs",
+     u8"Im Rennen"},
     {u8"Svenska",
      u8"GRAFIK",
      u8"Justera moderna inställningar för bildkvalitet.",
@@ -423,7 +453,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"VISNING",      u8"INTERPOLERA", u8"VSYNC",        u8"BILDFORMAT",  u8"ANTI-ALIAS",
       u8"TEXTURFILTER", u8"MIPMAPPAR",   u8"ALPHA-TO-COV", u8"FXAA",        u8"ÖVERGÅNGAR",
       u8"TEXTURKANTER", u8"FPS-GRÄNS",   u8"LÅG LATENS",   u8"HQ-TEXTURER", u8"SKARP HUD",
-      u8"SKÄRPA",       u8"MJUK ZOOM",   u8"GLÖD",         u8"MJUKA FX",    u8"ÅTERSTÄLL STANDARD"},
+      u8"SKÄRPA",       u8"MJUK ZOOM",   u8"GLÖD",         u8"MJUKA FX",    u8"DISCORD",
+      u8"ÅTERSTÄLL STANDARD"},
      {u8"Fönster, kantlöst helskärmsfönster eller exklusiv helskärm.",
       u8"Mjuk rörelse på skärmar med hög uppdateringsfrekvens.",
       u8"Synkronisera bilder med skärmen mot bildrivning.",
@@ -443,6 +474,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Bättre filtrering för förstorade texturer.",
       u8"Glöd kring spelets ljus, spår och reflexer.",
       u8"Spår, partiklar och skuggor rör sig i skärmens takt.",
+      u8"Visa aktuell bana på din Discord-profil.",
       u8"Återställ de rekommenderade grafikinställningarna."},
      {u8"FÖNSTER", u8"KANTLÖST", u8"EXKLUSIV"},
      u8"BRED",
@@ -451,7 +483,13 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINJÄR",
      u8"ANISO",
      u8"GÄLLER FRÅN NÄSTA BANA",
-     u8"AVANCERAT"},
+     u8"AVANCERAT",
+     {u8"Första DX12-porten och helt dekompilerad källkod: Dreiji",
+      u8"Portning av rendering, ljud, CPP, Snakestorm-buggfix: Claude",
+      u8"Kvalitetskontroll av Vulkan-port, prompter, buggfixar, RPC och ikon: sonom1rko",
+      u8"Dokumentation, allmän hjälp och kul: Trickstart Community"},
+     u8"I menyerna",
+     u8"Kör lopp"},
     {u8"Italiano",
      u8"GRAFICA",
      u8"Per regolare le opzioni moderne di qualità grafica.",
@@ -463,7 +501,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"SCHERMO",       u8"INTERPOLARE",  u8"VSYNC",         u8"FORMATO",    u8"ANTIALIAS",
       u8"TEXTURE",       u8"MIPMAP",       u8"ALPHA-TO-COV",  u8"FXAA",       u8"SFUMATURE",
       u8"BORDI TEXTURE", u8"LIMITE FPS",   u8"BASSA LATENZA", u8"TEXTURE HQ", u8"HUD NITIDO",
-      u8"NITIDEZZA",     u8"ZOOM MORBIDO", u8"BAGLIORE",      u8"FX FLUIDI",  u8"VALORI PREDEFINITI"},
+      u8"NITIDEZZA",     u8"ZOOM MORBIDO", u8"BAGLIORE",      u8"FX FLUIDI",  u8"DISCORD",
+      u8"VALORI PREDEFINITI"},
      {u8"Finestra, schermo intero senza bordi o esclusivo.",
       u8"Movimento fluido sugli schermi ad alta frequenza.",
       u8"Sincronizza i fotogrammi con lo schermo contro il tearing.",
@@ -483,6 +522,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Filtraggio migliore per le texture ingrandite.",
       u8"Bagliore attorno a luci, scie e riflessi del gioco.",
       u8"Scie, particelle e ombre alla frequenza dello schermo.",
+      u8"Mostra la pista attuale sul tuo profilo Discord.",
       u8"Per ripristinare le impostazioni grafiche consigliate."},
      {u8"FINESTRA", u8"NO BORDI", u8"ESCLUSIVO"},
      u8"LARGO",
@@ -491,7 +531,13 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINEARE",
      u8"ANISO",
      u8"ATTIVO DAL PROSSIMO TRACCIATO",
-     u8"AVANZATE"},
+     u8"AVANZATE",
+     {u8"Port iniziale DX12 e codice sorgente decompilato: Dreiji",
+      u8"Port di rendering, audio, CPP, fix bug di Snakestorm: Claude",
+      u8"Controllo qualità port Vulkan, prompt, fix bug, RPC e icona: sonom1rko",
+      u8"Documentazione, aiuto generale e divertimento: Trickstart Community"},
+     u8"Nei menu",
+     u8"In gara"},
     {u8"Espanol",
      u8"GRÁFICOS",
      u8"Ajustar las opciones modernas de calidad gráfica.",
@@ -503,7 +549,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"PANTALLA",     u8"INTERPOLAR", u8"VSYNC",         u8"FORMATO",     u8"ANTIALIAS",
       u8"TEXTURAS",     u8"MIPMAPS",    u8"ALPHA-TO-COV",  u8"FXAA",        u8"DEGRADADOS",
       u8"BORDES TEXT.", u8"LÍMITE FPS", u8"BAJA LATENCIA", u8"TEXTURAS HQ", u8"HUD NÍTIDO",
-      u8"NITIDEZ",      u8"ZOOM SUAVE", u8"RESPLANDOR",    u8"FX SUAVES",   u8"PREDETERMINADOS"},
+      u8"NITIDEZ",      u8"ZOOM SUAVE", u8"RESPLANDOR",    u8"FX SUAVES",   u8"DISCORD",
+      u8"PREDETERMINADOS"},
      {u8"Ventana, pantalla completa sin bordes o exclusiva.",
       u8"Movimiento suave en pantallas de alta frecuencia.",
       u8"Sincronizar las imágenes con la pantalla para evitar cortes.",
@@ -523,6 +570,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Mejor filtrado para texturas ampliadas.",
       u8"Resplandor en luces, estelas y destellos del juego.",
       u8"Estelas, partículas y sombras a la frecuencia de pantalla.",
+      u8"Muestra el circuito actual en tu perfil de Discord.",
       u8"Restaurar la configuración gráfica recomendada."},
      {u8"VENTANA", u8"SIN BORDES", u8"EXCLUSIVA"},
      u8"ANCHA",
@@ -531,7 +579,13 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINEAL",
      u8"ANISO",
      u8"SE APLICA EN EL PRÓXIMO CIRCUITO",
-     u8"AVANZADO"},
+     u8"AVANZADO",
+     {u8"Port inicial DX12 y código fuente decompilado por completo: Dreiji",
+      u8"Port de renderizado, audio, CPP, arreglo de Snakestorm: Claude",
+      u8"Control de calidad del port Vulkan, prompts, arreglos, RPC e icono: sonom1rko",
+      u8"Documentación, ayuda general y diversión: Trickstart Community"},
+     u8"En los menús",
+     u8"En carrera"},
     {u8"Francais",
      u8"GRAPHISMES",
      u8"Modifiez les options modernes de qualité graphique.",
@@ -543,7 +597,8 @@ constexpr std::array<Language, 7> languages{{
      {u8"AFFICHAGE",     u8"INTERPOLER", u8"VSYNC",         u8"FORMAT",      u8"LISSAGE",
       u8"FILTRAGE",      u8"MIPMAPS",    u8"ALPHA-TO-COV",  u8"FXAA",        u8"DEGRADES",
       u8"BORDS TEXTURE", u8"LIMITE FPS", u8"BASSE LATENCE", u8"TEXTURES HQ", u8"HUD NET",
-      u8"NETTETE",       u8"ZOOM LISSE", u8"LUEUR",         u8"FX FLUIDES",  u8"VALEURS PAR DEFAUT"},
+      u8"NETTETE",       u8"ZOOM LISSE", u8"LUEUR",         u8"FX FLUIDES",  u8"DISCORD",
+      u8"VALEURS PAR DEFAUT"},
      {u8"Fenêtre, plein écran sans bordure ou exclusif.",
       u8"Mouvement fluide sur les écrans à haute fréquence.",
       u8"Synchronise les images avec l'écran contre le déchirement.",
@@ -563,6 +618,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Meilleur filtrage des textures agrandies.",
       u8"Lueur autour des lumières, traînées et reflets du jeu.",
       u8"Traînées, particules et ombres à la fréquence de l'écran.",
+      u8"Affiche le circuit actuel sur ton profil Discord.",
       u8"Rétablit les réglages graphiques recommandés."},
      {u8"FENETRE", u8"SANS BORD", u8"EXCLUSIF"},
      u8"LARGE",
@@ -571,12 +627,18 @@ constexpr std::array<Language, 7> languages{{
      u8"TRILINEAIRE",
      u8"ANISO",
      u8"ACTIF AU PROCHAIN CIRCUIT",
-     u8"AVANCE"},
+     u8"AVANCE",
+     {u8"Portage DX12 initial et code source entièrement décompilé : Dreiji",
+      u8"Portage du rendu, audio, CPP, correctif Snakestorm : Claude",
+      u8"Contrôle qualité portage Vulkan, prompts, correctifs, RPC et icône : sonom1rko",
+      u8"Documentation, aide générale et plaisir : Trickstart Community"},
+     u8"Dans les menus",
+     u8"En course"},
 }};
 std::size_t index(Row row)
 {
     const auto value = static_cast<std::size_t>(row);
-    if (value >= row_count)
+    if (value >= row_storage_count)
         throw std::logic_error("host GRAPHICS row outside its table");
     return value;
 }
@@ -592,6 +654,18 @@ const Language &language_for_flag(std::uint32_t flag)
 {
     // Retail languagePC.csv: LANGUAGE FLAG row 1..7 in the column order above.
     return flag >= 1u && flag <= languages.size() ? languages[flag - 1u] : languages[0];
+}
+std::u8string_view port_credit(const Language &l, unsigned line)
+{
+    return l.port_credits.at(line);
+}
+std::u8string_view presence_menu(const Language &l)
+{
+    return l.presence_menu;
+}
+std::u8string_view presence_race(const Language &l)
+{
+    return l.presence_race;
 }
 std::u8string_view options_row_label(const Language &l)
 {
@@ -734,6 +808,8 @@ Latin1Text &Latin1Text::append_value(const Language &l, Row row, const Settings 
         return flag(s.bloom);
     case Row::smooth_effects:
         return flag(s.smooth_effects);
+    case Row::discord_presence:
+        return flag(s.discord_presence);
     case Row::reset:
         break;
     }

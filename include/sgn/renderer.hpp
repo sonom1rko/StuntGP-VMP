@@ -8,10 +8,20 @@
 #include <functional>
 #include <span>
 #include <string>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "sgn/platform/win32_handles.hpp"
+#endif
 
 namespace sgn
 {
+#if !defined(_WIN32)
+namespace render
+{
+class IRenderBackend;
+}
+#endif
 struct CapturedPolygonSubmission;
 struct PolygonReprojection; // NEW HOST (R33) polygon_reprojection.hpp
 struct LiveGeometry;
@@ -145,6 +155,7 @@ enum class PolygonSurfaceFlip
     empty_front,
     completed_front
 };
+#if defined(_WIN32)
 // NEW R19 (perf_gpu) host GPU services for gpu_world/interp; not recovered behaviour.
 // PSOs recorded through PolygonGpuCommand must match these target formats.
 struct RendererPolygonTargetFormat
@@ -159,6 +170,7 @@ struct GpuStaticBuffer
     D3D12_GPU_VIRTUAL_ADDRESS address{};
     std::uint64_t bytes{};
 };
+#endif
 class Renderer
 {
     struct Impl;
@@ -168,6 +180,11 @@ class Renderer
     static std::vector<RendererAdapterInfo> enumerate_d3d12_adapters(bool software_only = false);
     RendererDeviceInfo device_info() const; // read-only query of this actual device/targets
     Renderer(HWND window, RenderOptions options);
+#if !defined(_WIN32)
+    // NEW, porting macOS/Linux (Fase 4.5): on an existing backend (the tests' offscreen one). The
+    // form above opens the selected backend (backend_select.hpp) on the SDL window of `window`.
+    Renderer(std::unique_ptr<render::IRenderBackend>, HWND window, RenderOptions);
+#endif
     ~Renderer();
     // NEW read-only native identity for retained-host startup; no ownership transfer.
     HWND native_window() const noexcept;
@@ -248,12 +265,14 @@ class Renderer
     std::vector<PolygonGpuTexture> generate_polygon_textures(std::uint32_t primary_token, std::uint32_t alternate_token,
                                                              std::uint32_t dimension);
     // ---- NEW R19 (perf_gpu) host services, see COORDINATION.md ----
+#if defined(_WIN32)
     RendererPolygonTargetFormat polygon_target_format() const;
     ID3D12Device &native_device() const; // same device as every polygon resource
     // One upload + queue flush: level load only, never per frame. Throws on
     // empty/oversized input or allocation failure.
     std::shared_ptr<const GpuStaticBuffer> create_static_buffer(std::span<const std::byte>,
                                                                 D3D12_RESOURCE_STATES final_state);
+#endif
     // Renders an immutable submission (e.g. an interpolated host frame) with
     // the supplied ramp straight to the swap chain and Presents it. Front/back
     // roles, recipes and all source-visible state are untouched. fit_canvas
@@ -283,7 +302,7 @@ class Renderer
     // fence. retire_polygon_texture keeps a superseded texture (the resource a
     // 430D40 replacement replaced) until every submission made before the swap
     // retired (counter swap.deferred_release). Never throws.
-    void retire_polygon_texture(Microsoft::WRL::ComPtr<ID3D12Resource>) noexcept;
+    void retire_polygon_texture(PolygonGpuResource) noexcept;
     // Notes an identity that a 430D40 replacement writes, so race loads prewarm
     // the converted levels of its swaps (host_texture_processing).
     void note_polygon_replacement_profile(const PolygonTextureProfile &) noexcept;

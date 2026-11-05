@@ -1,4 +1,5 @@
 #include "sgn/source_race_hud_draw.hpp"
+#include "sgn/detail/source_race_hud_arguments.hpp"
 #include "sgn/retail_frontend_state.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/retail_font_selection.hpp"
@@ -19,16 +20,7 @@ namespace
 using W = std::uint32_t;
 extern "C" void sgn_hud_layout_x87(const float *, const float *, const HudElementLayout *, HudElementLayout *);
 extern "C" W sgn_hud_displacement_x87(const float *, RaceHudLayout *, const unsigned *);
-struct EnergyRatioArguments
-{
-    const float *energy;
-    const float *capacity;
-    const unsigned *selected;
-    const float *threshold;
-    float *ratio;
-    W *captured_selected;
-};
-static_assert(sizeof(EnergyRatioArguments) == 48);
+using EnergyRatioArguments = detail::SourceHudEnergyRatioArguments; // shared with both 449400 forms
 extern "C" W sgn_hud_energy_ratio_x87(const EnergyRatioArguments *);
 extern "C" W sgn_hud_energy_phase_x87(const float *);
 extern "C" W sgn_hud_energy_volume_x87(const float *, const float *);

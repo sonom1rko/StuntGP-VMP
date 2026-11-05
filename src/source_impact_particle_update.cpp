@@ -1,4 +1,5 @@
 #include "sgn/source_impact_particle_update.hpp"
+#include "sgn/detail/source_impact_projection.hpp"
 #include "sgn/source_camera_ground_query.hpp"
 #include "sgn/race_session.hpp"
 #include <bit>
@@ -12,13 +13,7 @@ namespace
 using W = std::uint32_t;
 using Particle = contact::effects::ImpactParticle;
 using Vector = contact::Vector4;
-struct ProjectionOwners
-{
-    const CameraMatrix *world_view;
-    const CameraMatrix *projection;
-    const ViewportState *viewport;
-    const float *near_plane;
-};
+using ProjectionOwners = detail::SourceImpactProjectionOwners; // shared with both 41E410 forms
 static_assert(sizeof(void *) == 8 && sizeof(Vector) == 16 && sizeof(Vec3) == 12);
 static_assert(offsetof(Vector, opaque) == 12 && sizeof(CameraMatrix) == 64);
 static_assert(std::is_standard_layout_v<Particle> && sizeof(Particle) == 0x440);

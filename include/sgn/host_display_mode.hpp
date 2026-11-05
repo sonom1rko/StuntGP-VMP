@@ -2,7 +2,11 @@
 #include "sgn/host_graphics_settings.hpp"
 #include <cstdint>
 #include <string_view>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "sgn/platform/win32_handles.hpp"
+#endif
 
 namespace sgn
 {

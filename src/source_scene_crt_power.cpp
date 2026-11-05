@@ -3,31 +3,12 @@
 #include "sgn/retail_frontend_state.hpp"
 #include "sgn/race_session.hpp"
 #include <cstddef>
+#include "sgn/detail/source_scene_power_run.hpp"
 namespace sgn::retail
 {
 namespace
 {
-struct PowerRun
-{
-    const SourceScenePowerArguments *input;
-    const std::uint32_t *actual_bypass_636528;
-    SourceSceneExtended80 output;
-    std::uint16_t source_status;
-    std::uint32_t source_frontier, required_child;
-    std::uint16_t source_saved_control, source_temporary_control;
-    std::uint32_t result_classification;
-    std::uint64_t argument_base, argument_exponent, result_spill;
-    // Actual4661D0 locals: _exception{type,name,arg1,arg2,retval}32 bytes.
-    // Published only on a reached46620B boundary, never zero-filled as a result.
-    std::array<std::uint32_t, 8> error_record;
-};
-static_assert(offsetof(PowerRun, output) == 16 && offsetof(PowerRun, source_status) == 26);
-static_assert(offsetof(PowerRun, source_frontier) == 28 && offsetof(PowerRun, required_child) == 32);
-static_assert(offsetof(PowerRun, source_saved_control) == 36 && offsetof(PowerRun, source_temporary_control) == 38);
-static_assert(offsetof(PowerRun, result_classification) == 40 && offsetof(PowerRun, argument_base) == 48);
-static_assert(offsetof(PowerRun, argument_exponent) == 56 && offsetof(PowerRun, result_spill) == 64);
-static_assert(offsetof(PowerRun, error_record) == 72);
-extern "C" std::uint32_t sgn_scene_crt_power_462bb0(PowerRun *);
+using PowerRun = detail::SourceScenePowerRun; // shared with both sgn_scene_crt_power_462bb0 forms
 } // namespace
 SourceSceneExtended80 SourceSceneCrtPower::power_462bb0(FrontendState &f, NativeSourceMenuCrt &crt,
                                                         std::uint32_t callsite, const SourceScenePowerArguments &input)

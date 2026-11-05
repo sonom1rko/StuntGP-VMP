@@ -6,13 +6,8 @@
 #include "sgn/source_screen_transport.hpp"
 #include "sgn/source_bound_buffer_access.hpp"
 #include "sgn/host_profiler.hpp"
+#include "sgn/detail/source_trail_arguments.hpp" // shared with both 4344AD forms
 
-struct SourceTrailBillboardInputs
-{
-    const sgn::retail::SourceTrailPolygon *trail;
-    const std::uint32_t *rectangle;
-    const float *matrix;
-};
 static_assert(sizeof(SourceTrailBillboardInputs) == 24);
 static_assert(offsetof(SourceTrailBillboardInputs, rectangle) == 8 &&
               offsetof(SourceTrailBillboardInputs, matrix) == 16);

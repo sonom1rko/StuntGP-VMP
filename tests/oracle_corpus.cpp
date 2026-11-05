@@ -1,4 +1,5 @@
 #include "sgn/assets.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 using namespace sgn;

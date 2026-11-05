@@ -1,6 +1,9 @@
 #include "sgn/assets.hpp"
 #include "sgn/format_require.hpp"
 #include "sgn/host_load_timeline.hpp"
+#if !defined(_WIN32)
+#include "sgn/platform/host_path.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -421,6 +424,17 @@ PmdRig decode_pmd_rig(std::span<const std::uint8_t> bytes, unsigned lod)
     return rig;
 }
 
+std::filesystem::path retail_model_path(const std::filesystem::path &root, std::string_view name)
+{
+    const auto file = std::string(name) + ".PMD";
+#if defined(_WIN32)
+    return root / "meshdata" / file;
+#else
+    // NEW, porting macOS/Linux: the source asks "Car1", the disk has car1.PMD.
+    return platform::host_path(root, "meshdata/" + file);
+#endif
+}
+
 AssetStore::AssetStore(std::filesystem::path root) : root_(std::move(root))
 {
     SGN_LOAD_STAGE("load.asset_store");
@@ -531,7 +545,7 @@ Model AssetStore::model(const std::string &name, unsigned lod, std::string_view 
 {
     require(name.find_first_of("/\\:") == std::string::npos && name.find("..") == std::string::npos,
             "invalid model name");
-    auto result = decode_pmd(read_file(root_ / "meshdata" / (name + ".PMD")), lod);
+    auto result = decode_pmd(read_file(retail_model_path(root_, name)), lod);
     bind_textures(result, name, track_set);
     return result;
 }
@@ -539,7 +553,7 @@ PmdRig AssetStore::rig(const std::string &name, unsigned lod, std::string_view t
 {
     require(name.find_first_of("/\\:") == std::string::npos && name.find("..") == std::string::npos,
             "invalid model name");
-    auto result = decode_pmd_rig(read_file(root_ / "meshdata" / (name + ".PMD")), lod);
+    auto result = decode_pmd_rig(read_file(retail_model_path(root_, name)), lod);
     bind_textures(result.geometry, name, track_set);
     return result;
 }

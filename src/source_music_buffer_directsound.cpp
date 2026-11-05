@@ -2,6 +2,7 @@
 #include "sgn/race_session_platform.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/platform_audio.hpp"
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,6 +11,9 @@
 #endif
 #include <windows.h>
 #include <dsound.h>
+#else
+#include "sgn/platform/dsound_compat.hpp" // NEW PORT: the software DirectSound (Fase 3.3c)
+#endif
 #include <bit>
 #include <limits>
 #include <list>

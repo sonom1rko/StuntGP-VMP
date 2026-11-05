@@ -15,7 +15,13 @@
 #include "sgn/source_host_counter.hpp"
 #include "sgn/source_menu_presentation_backend.hpp"
 #include "sgn/bit_reinterpret.hpp"
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "sgn/platform/crt_compat.hpp"
+#include "sgn/platform/host_path.hpp"
+#include "sgn/platform/win32_host.hpp"
+#endif
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -404,6 +410,7 @@ PresenterOptions presenter_options(bool command_line_enabled)
     o.enabled = command_line_enabled;
     // NEW HOST (R30): the session log of the game root the executable runs from.
     {
+#if defined(_WIN32)
         std::wstring module(MAX_PATH, L'\0');
         const auto length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
         if (length > 0 && length < module.size())
@@ -414,6 +421,12 @@ PresenterOptions presenter_options(bool command_line_enabled)
             if (std::filesystem::is_directory(root / "data/retail", error))
                 o.report_log = root / "reports/source-menu-session.log";
         }
+#else
+        const auto root = sgn::platform::executable_path().parent_path();
+        std::error_code error;
+        if (std::filesystem::is_directory(root / "data/retail", error))
+            o.report_log = root / "reports/source-menu-session.log";
+#endif
     }
     char buffer[16]{};
     std::size_t size = 0;
@@ -463,6 +476,9 @@ struct InterpolatingPresenter::Impl
     std::vector<PolygonReprojectionMotion> gpu_motions;
     static bool gpu_path_option() noexcept
     {
+#if !defined(_WIN32)
+        return false; // R33 is D3D12 only: interpolated frames take the CPU path (SGN_INTERP_GPU=0)
+#endif
         char buffer[8]{};
         std::size_t size = 0;
         return !(getenv_s(&size, buffer, sizeof buffer, "SGN_INTERP_GPU") == 0 && size > 1 && buffer[0] == '0');
@@ -736,7 +752,7 @@ struct InterpolatingPresenter::Impl
         enabled = options.enabled;
         set_collection_enabled(enabled);
         settings_revision = host_graphics::revision();
-        settings_interpolation = host_graphics::current().interpolation;
+        settings_interpolation = interpolation_setting();
         smooth_effects = host_graphics::current().smooth_effects;
         update_guard();
     }
@@ -833,6 +849,10 @@ struct InterpolatingPresenter::Impl
         motion_next = (motion_next + 1) % guard_history;
         motion_count = std::min(motion_count + 1, guard_history);
     }
+    static bool interpolation_setting() noexcept
+    {
+        return host_graphics::current().interpolation;
+    }
     // NEW HOST (R23): live interpolation setting, applied between source passes.
     void apply_settings()
     {
@@ -845,7 +865,7 @@ struct InterpolatingPresenter::Impl
         if (backend.source_frame_active())
             return;
         settings_revision = revision;
-        const bool wanted = host_graphics::current().interpolation;
+        const bool wanted = interpolation_setting();
         if (wanted == settings_interpolation)
             return;
         settings_interpolation = wanted;

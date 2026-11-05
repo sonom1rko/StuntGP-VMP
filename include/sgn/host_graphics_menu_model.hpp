@@ -57,9 +57,15 @@ enum class Row : std::uint8_t
     smooth_magnification,    // R28
     bloom,                   // R28
     smooth_effects,          // R28
+    discord_presence,        // porting: not shown on Windows, which has no Rich Presence yet
     reset,
 };
-inline constexpr std::uint32_t row_count = 20; // display_mode..reset
+inline constexpr std::uint32_t row_storage_count = 21; // display_mode..reset, as the string tables hold them
+#if defined(_WIN32)
+inline constexpr std::uint32_t row_count = 20; // the rows the menus show
+#else
+inline constexpr std::uint32_t row_count = 21;
+#endif
 // R28 menu order, most used first: display and timing, then anti-aliasing and
 // texture filtering, then image effects, then the texture-load options (which
 // take effect on the next track); RESET last (the pause panel adds BACK).
@@ -83,6 +89,9 @@ inline constexpr std::array<Row, row_count> display_order{
     Row::high_precision_textures,
     Row::texture_edge_fix,
     Row::sharp_hud,
+#if !defined(_WIN32)
+    Row::discord_presence,
+#endif
     Row::reset,
 };
 // Menu position (0..row_count-1) -> row.
@@ -120,6 +129,10 @@ std::u8string_view advanced_label(const Language &);
 std::u8string_view label(const Language &, Row);
 std::u8string_view help(const Language &, Row); // mipmaps help carries the next-track note
 std::u8string_view separator(const Language &); //": " (French " : ")
+// The three lines of the port's credits, and what Discord shows.
+std::u8string_view port_credit(const Language &, unsigned line);
+std::u8string_view presence_menu(const Language &);
+std::u8string_view presence_race(const Language &);
 // Short uppercase note for the pause panel (MIPMAPS: applies from the next
 // track); empty for every other row.
 std::u8string_view pause_note(const Language &, Row);

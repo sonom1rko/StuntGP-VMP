@@ -1,6 +1,10 @@
 #pragma once
 #include <cstdint>
+#if defined(_WIN32)
 #include <Windows.h>
+#else
+#include "sgn/platform/win32_handles.hpp"
+#endif
 namespace sgn::retail
 {
 struct RaceInitializationState;

@@ -1,4 +1,5 @@
 #include "sgn/sdr_gamma_d3d12.hpp"
+#include "sgn/host_shader_text.hpp"
 #include "sgn/host_shader_cache.hpp"
 #include "sgn/renderer.hpp"
 #include <d3dcompiler.h>
@@ -36,21 +37,8 @@ D3D12_RESOURCE_BARRIER transition(ID3D12Resource &resource, D3D12_RESOURCE_STATE
 // Input and output are explicitly UNORM, never SRGB views. Every input texel
 // is loaded once without filtering; its stored 8-bit RGB selects one U16 per
 // channel. There is no interpolation between ramp entries. Alpha is retained.
-constexpr char shader[] = R"(
-Texture2D<float4> image : register(t0);
-cbuffer Gamma : register(b0) { uint4 words[192]; };
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    float2 p=float2((id<<1)&2,id&2);
-    return float4(p*float2(2,-2)+float2(-1,1),0,1);
-}
-uint entry(uint index) { return words[index>>2][index&3]; }
-float4 ps(float4 position : SV_Position) : SV_Target {
-    float4 pixel=image.Load(int3(int2(position.xy),0));
-    uint3 index=(uint3)floor(saturate(pixel.rgb)*255.0+0.5);
-    float3 rgb=float3(entry(index.r),entry(256+index.g),entry(512+index.b))/65535.0;
-    return float4(rgb,pixel.a);
-}
-)";
+constexpr auto &shader = host_shader_text::gamma; // Fase 4.7: text and variants are shared
+using host_shader_text::dithered_text;
 // NEW HOST (R23) post anti-aliasing: FXAA 3.11, "quality" algorithm (luma
 // edge test, 3x3 edge orientation, two-sided end-of-edge search, sub-pixel
 // blend), written for this pass. It reads the resolved UNORM image (display
@@ -58,98 +46,7 @@ float4 ps(float4 position : SV_Position) : SV_Target {
 // pixel centres, and feeds its colour into the SAME exact ramp lookup as the
 // plain pass. Alpha is the centre pixel's. Tuning: sub-pixel 0.75, edge
 // threshold 0.166, minimum 0.0833, search steps 1,1.5,2,2,2,2,4,8 pixels.
-constexpr char fxaa_shader[] = R"(
-Texture2D<float4> image : register(t0);
-SamplerState bilinear : register(s0);
-cbuffer Gamma : register(b0) { uint4 words[192]; };
-cbuffer Frame : register(b1) { float2 rcp_frame; float2 unused; };
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    float2 p=float2((id<<1)&2,id&2);
-    return float4(p*float2(2,-2)+float2(-1,1),0,1);
-}
-uint entry(uint index) { return words[index>>2][index&3]; }
-float luma(float3 rgb) { return dot(rgb,float3(0.299,0.587,0.114)); }
-float luma_at(float2 p) { return luma(image.SampleLevel(bilinear,p,0).rgb); }
-static const float steps[8]={1.0,1.5,2.0,2.0,2.0,2.0,4.0,8.0};
-float3 fxaa(float2 posM,float3 rgbM) {
-    float lumaM=luma(rgbM);
-    float lumaS=luma(image.SampleLevel(bilinear,posM,0,int2( 0, 1)).rgb);
-    float lumaE=luma(image.SampleLevel(bilinear,posM,0,int2( 1, 0)).rgb);
-    float lumaN=luma(image.SampleLevel(bilinear,posM,0,int2( 0,-1)).rgb);
-    float lumaW=luma(image.SampleLevel(bilinear,posM,0,int2(-1, 0)).rgb);
-    float rangeMax=max(max(lumaN,lumaW),max(lumaE,max(lumaS,lumaM)));
-    float rangeMin=min(min(lumaN,lumaW),min(lumaE,min(lumaS,lumaM)));
-    float range=rangeMax-rangeMin;
-    if(range<max(0.0833,rangeMax*0.166)) return rgbM;
-    float lumaNW=luma(image.SampleLevel(bilinear,posM,0,int2(-1,-1)).rgb);
-    float lumaSE=luma(image.SampleLevel(bilinear,posM,0,int2( 1, 1)).rgb);
-    float lumaNE=luma(image.SampleLevel(bilinear,posM,0,int2( 1,-1)).rgb);
-    float lumaSW=luma(image.SampleLevel(bilinear,posM,0,int2(-1, 1)).rgb);
-    float lumaNS=lumaN+lumaS;
-    float lumaWE=lumaW+lumaE;
-    float lumaNESE=lumaNE+lumaSE;
-    float lumaNWNE=lumaNW+lumaNE;
-    float lumaNWSW=lumaNW+lumaSW;
-    float lumaSWSE=lumaSW+lumaSE;
-    float edgeHorz=abs(-2.0*lumaW+lumaNWSW)+abs(-2.0*lumaM+lumaNS)*2.0+abs(-2.0*lumaE+lumaNESE);
-    float edgeVert=abs(-2.0*lumaS+lumaSWSE)+abs(-2.0*lumaM+lumaWE)*2.0+abs(-2.0*lumaN+lumaNWNE);
-    bool horzSpan=edgeHorz>=edgeVert;
-    float subpixA=(lumaNS+lumaWE)*2.0+lumaNWSW+lumaNESE;
-    if(!horzSpan) { lumaN=lumaW; lumaS=lumaE; }
-    float lengthSign=horzSpan?rcp_frame.y:rcp_frame.x;
-    float subpixB=subpixA*(1.0/12.0)-lumaM;
-    float gradientN=lumaN-lumaM;
-    float gradientS=lumaS-lumaM;
-    float lumaNN=lumaN+lumaM;
-    float lumaSS=lumaS+lumaM;
-    bool pairN=abs(gradientN)>=abs(gradientS);
-    float gradient=max(abs(gradientN),abs(gradientS));
-    if(pairN) lengthSign=-lengthSign;
-    float subpixC=saturate(abs(subpixB)/range);
-    float2 posB=posM;
-    float2 offNP=horzSpan?float2(rcp_frame.x,0.0):float2(0.0,rcp_frame.y);
-    if(horzSpan) posB.y+=lengthSign*0.5; else posB.x+=lengthSign*0.5;
-    if(!pairN) lumaNN=lumaSS;
-    float gradientScaled=gradient*0.25;
-    float lumaMM=lumaM-lumaNN*0.5;
-    bool lumaMLTZero=lumaMM<0.0;
-    float2 posN=posB-offNP*steps[0];
-    float2 posP=posB+offNP*steps[0];
-    float lumaEndN=luma_at(posN)-lumaNN*0.5;
-    float lumaEndP=luma_at(posP)-lumaNN*0.5;
-    bool doneN=abs(lumaEndN)>=gradientScaled;
-    bool doneP=abs(lumaEndP)>=gradientScaled;
-    if(!doneN) posN-=offNP*steps[1];
-    if(!doneP) posP+=offNP*steps[1];
-    [unroll] for(uint i=2;i<8;++i) {
-        if(!doneN) { lumaEndN=luma_at(posN)-lumaNN*0.5; doneN=abs(lumaEndN)>=gradientScaled; }
-        if(!doneP) { lumaEndP=luma_at(posP)-lumaNN*0.5; doneP=abs(lumaEndP)>=gradientScaled; }
-        if(!doneN) posN-=offNP*steps[i];
-        if(!doneP) posP+=offNP*steps[i];
-    }
-    float dstN=horzSpan?posM.x-posN.x:posM.y-posN.y;
-    float dstP=horzSpan?posP.x-posM.x:posP.y-posM.y;
-    bool goodSpanN=(lumaEndN<0.0)!=lumaMLTZero;
-    bool goodSpanP=(lumaEndP<0.0)!=lumaMLTZero;
-    float spanLength=dstP+dstN;
-    bool directionN=dstN<dstP;
-    float dst=min(dstN,dstP);
-    bool goodSpan=directionN?goodSpanN:goodSpanP;
-    float subpixF=(-2.0*subpixC+3.0)*subpixC*subpixC;
-    float pixelOffset=0.5-dst/spanLength;
-    float pixelOffsetSubpix=max(goodSpan?pixelOffset:0.0,subpixF*subpixF*0.75);
-    float2 pos=posM;
-    if(horzSpan) pos.y+=pixelOffsetSubpix*lengthSign; else pos.x+=pixelOffsetSubpix*lengthSign;
-    return image.SampleLevel(bilinear,pos,0).rgb;
-}
-float4 ps(float4 position : SV_Position) : SV_Target {
-    float4 pixel=image.Load(int3(int2(position.xy),0));
-    float3 smoothed=fxaa(position.xy*rcp_frame,pixel.rgb);
-    uint3 index=(uint3)floor(saturate(smoothed)*255.0+0.5);
-    float3 rgb=float3(entry(index.r),entry(256+index.g),entry(512+index.b))/65535.0;
-    return float4(rgb,pixel.a);
-}
-)";
+constexpr auto &fxaa_shader = host_shader_text::fxaa;
 ComPtr<ID3DBlob> compile_text(const char *text, std::size_t size, const char *name, const char *entry,
                               const char *target)
 {
@@ -167,60 +64,6 @@ ComPtr<ID3DBlob> compile_text(const char *text, std::size_t size, const char *na
 ComPtr<ID3DBlob> compile(const char *entry, const char *target)
 {
     return compile_text(shader, sizeof(shader), "sgn-window-sdr-gamma", entry, target);
-}
-// NEW HOST (R27) smooth gradients: the dithered variant of a gamma pass is the
-// same shader text with only the final store replaced (the plain and FXAA
-// passes above are compiled from their unchanged bytes).
-//  - Full scale: the game builds its ramp as 8-bit value x step with step 255
-//    for the neutral ramp (retail_lighting.cpp set_light_gamma: entry i = i*255,
-//    top 65025), while an identity D3D ramp is i*257 (top 65535). Dividing by
-//    65535 turns the neutral game white into 253.02 (the audit's "white = 253").
-//    The dithered pass divides each channel by its own top entry clamped to
-//    [65025, 65535]: the neutral game ramp becomes the exact identity (white
-//    255), an i*257 ramp is unchanged, a lifted ramp is rescaled by at most
-//    1/65025 * its lift share (< 1 %) so its top also reaches 255.
-//  - Dither: static interleaved-gradient noise n in [0,1) per pixel (a low-
-//    discrepancy, blue-noise-like pattern), the same for R, G and B (luma-only,
-//    no colour noise). code = floor(v*255 + n) is an unbiased +-0.5 LSB dither
-//    (its mean is exactly v*255), so the 16-bit ramp precision survives the
-//    8-bit store as fine noise instead of bands. Values that already sit on an
-//    8-bit code (within 1/1000 LSB) are snapped first and NEVER change: black
-//    stays 0, white stays 255, every exact code of an identity image stays
-//    exact. The pattern depends only on the pixel position, never on time, so
-//    it is temporally stable (no shimmer on static or interpolated frames).
-std::string dithered_text(const char *text, bool has_frame_cbuffer)
-{
-    std::string result(text);
-    const auto replace_once = [&result](const std::string &from, const std::string &to) {
-        const auto at = result.find(from);
-        if (at == std::string::npos || result.find(from, at + 1) != std::string::npos)
-            throw FormatError("gamma dither variant: shader text anchor");
-        result.replace(at, from.size(), to);
-    };
-    const std::string frame_cbuffer = "cbuffer Frame : register(b1) { float2 rcp_frame; float2 unused; };";
-    const std::string smooth_cbuffer =
-        "cbuffer Frame : register(b1) { float2 rcp_frame; float2 unused; float4 full_scale; };";
-    const std::string entry = "uint entry(uint index) { return words[index>>2][index&3]; }";
-    const std::string store =
-        "float3 smooth_store(float3 rgb,float2 position) {\n"
-        "    float noise=frac(52.9829189*frac(dot(floor(position),float2(0.06711056,0.00583715))));\n"
-        "    float3 x=saturate(rgb)*255.0;\n"
-        "    float3 nearest=round(x);\n"
-        "    x=abs(x-nearest)<0.001?nearest:x;\n"
-        "    return min(floor(x+noise),255.0)/255.0;\n"
-        "}";
-    if (has_frame_cbuffer)
-    {
-        replace_once(frame_cbuffer, smooth_cbuffer);
-        replace_once(entry, entry + "\n" + store);
-    }
-    else
-        replace_once(entry, entry + "\n" + smooth_cbuffer + "\n" + store);
-    replace_once("    float3 rgb=float3(entry(index.r),entry(256+index.g),entry(512+index.b))/65535.0;\n"
-                 "    return float4(rgb,pixel.a);",
-                 "    float3 rgb=float3(entry(index.r),entry(256+index.g),entry(512+index.b))/full_scale.rgb;\n"
-                 "    return float4(smooth_store(rgb,position.xy),pixel.a);");
-    return result;
 }
 // Root of the FXAA and dithered passes: the plain pass's SRV table (t0) and
 // ramp CBV (b0), plus `constants` root constants (b1) and one bilinear clamp

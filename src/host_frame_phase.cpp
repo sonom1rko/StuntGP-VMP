@@ -2,6 +2,8 @@
 #include "sgn/host_graphics_settings.hpp"
 #include "sgn/polygon_d3d12.hpp"
 #include <array>
+#include <optional>
+#include <variant>
 
 // NEW HOST (R28) frame phase markers; see the header. Host bookkeeping only:
 // no source owner is read or written here.
@@ -68,6 +70,43 @@ void insert(Capture &c, Marker marker) noexcept
         // No marker: the renderer finds no complete split and keeps the single pass.
     }
 }
+bool additive(const PolygonDeviceState &state) noexcept
+{
+    // D3D7 ALPHABLENDENABLE (27), SRCBLEND (19), DESTBLEND (20): ONE/ONE or SRCALPHA/ONE.
+    const auto &r = state.render;
+    return r[27] == 1u && r[20] == 2u && (r[19] == 2u || r[19] == 5u);
+}
+void emit_state(CapturedPolygonFrame &out, PolygonDeviceState &emitted, const PolygonDeviceState &current)
+{
+    for (std::uint32_t state = 0; state < current.render.size(); ++state)
+    {
+        // ZWRITEENABLE (14) off: the re-drawn lights never change the frame's depth.
+        const auto wanted = state == 14 ? std::optional<std::uint32_t>(0u) : current.render[state];
+        if (wanted && emitted.render[state] != wanted)
+        {
+            out.commands.push_back(CapturedRenderState{state, *wanted});
+            emitted.render[state] = wanted;
+        }
+    }
+    for (std::uint32_t stage = 0; stage < 2; ++stage)
+    {
+        for (std::uint32_t state = 0; state < 32; ++state)
+        {
+            const auto &wanted = current.stage[stage][state];
+            if (wanted && emitted.stage[stage][state] != wanted)
+            {
+                out.commands.push_back(CapturedTextureStageState{stage, state, *wanted});
+                emitted.stage[stage][state] = wanted;
+            }
+        }
+        const auto &token = current.texture[stage];
+        if (token && emitted.texture[stage] != token)
+        {
+            out.commands.push_back(CapturedTexture{stage, *token});
+            emitted.texture[stage] = token;
+        }
+    }
+}
 } // namespace
 
 void begin_capture(void *owner, Inserter inserter) noexcept
@@ -116,6 +155,78 @@ bool has_foreign_insertions(const CapturedPolygonFrame &frame) noexcept
     return false;
 }
 
+LightDraws scan_phases(const CapturedPolygonFrame &frame, const PolygonDeviceState &initial, bool bloom,
+                       bool &light_region, unsigned &world_ends)
+{
+    LightDraws result;
+    auto &out = result.frame;
+    auto &sources = result.sources; // NEW HOST (R33)
+    std::optional<PolygonDeviceState> current, emitted;
+    if (bloom)
+    {
+        current = initial;
+        emitted = initial;
+    }
+    bool dirty = true;
+    std::size_t next = 0;
+    const auto markers_before = [&](std::size_t index) {
+        for (; next < frame.gpu_insertions.size() && frame.gpu_insertions[next].before_command <= index; ++next)
+        {
+            const auto marker = host_frame_phase::marker_of(frame.gpu_insertions[next]);
+            if (!marker)
+                continue;
+            world_ends += *marker == Marker::world_end ? 1u : 0u;
+            light_region = *marker == Marker::world_begin || *marker == Marker::screen_begin;
+        }
+    };
+    if (!bloom)
+    {
+        markers_before(frame.commands.size());
+        return result;
+    }
+    for (std::size_t index = 0; index < frame.commands.size(); ++index)
+    {
+        markers_before(index);
+        const auto &command = frame.commands[index];
+        if (const auto *render = std::get_if<CapturedRenderState>(&command))
+        {
+            if (render->state < current->render.size())
+                current->render[render->state] = render->value;
+            dirty = true;
+        }
+        else if (const auto *stage = std::get_if<CapturedTextureStageState>(&command))
+        {
+            if (stage->stage < 2 && stage->state < 32)
+                current->stage[stage->stage][stage->state] = stage->value;
+            dirty = true;
+        }
+        else if (const auto *bound = std::get_if<CapturedTexture>(&command))
+        {
+            if (bound->stage < 2)
+                current->texture[bound->stage] = bound->token;
+            dirty = true;
+        }
+        else if (light_region && additive(*current))
+        {
+            const auto &draw = std::get<CapturedPolygonDraw>(command);
+            if (!out)
+            {
+                out = std::make_shared<CapturedPolygonFrame>();
+                out->source_tick = frame.source_tick;
+                out->resource_epoch = frame.resource_epoch;
+            }
+            if (dirty)
+                emit_state(*out, *emitted, *current);
+            dirty = false;
+            out->commands.push_back(draw);
+            sources.push_back(&draw);
+            out->payload_bytes +=
+                draw.vertices.size() * sizeof(draw.vertices[0]) + draw.indices.size() * sizeof(draw.indices[0]);
+        }
+    }
+    markers_before(frame.commands.size());
+    return result;
+}
 void set_active_recorder(MarkerRecorder *recorder) noexcept
 {
     capture().recorder = recorder;

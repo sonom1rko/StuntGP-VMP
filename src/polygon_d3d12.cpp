@@ -1,4 +1,6 @@
 #include "sgn/polygon_d3d12.hpp"
+#include "sgn/host_shader_text.hpp"
+#include "sgn/polygon_plan.hpp"
 #include "sgn/host_shader_cache.hpp"
 #include "sgn/polygon_reprojection.hpp"
 #include "sgn/host_profiler.hpp"
@@ -37,44 +39,9 @@ void check(HRESULT value, const char *action)
     }
 }
 using sgn::format_check::require;
-std::uint32_t value(const std::optional<std::uint32_t> &v)
-{
-    require(v.has_value(), "polygon device state has no explicit initialization");
-    return *v;
-}
-std::uint32_t rs(const PolygonDeviceState &s, unsigned i)
-{
-    return value(s.render.at(i));
-}
-std::uint32_t ts(const PolygonDeviceState &s, unsigned stage, unsigned i)
-{
-    return value(s.stage.at(stage).at(i));
-}
-std::uint32_t boolean(std::uint32_t v)
-{
-    require(v <= 1, "polygon device Boolean state outside supported domain");
-    return v;
-}
-std::uint32_t comparison(std::uint32_t v)
-{
-    require(v >= 1 && v <= 8, "polygon device comparison state outside supported domain");
-    return v;
-}
-std::uint32_t blend(std::uint32_t v)
-{
-    require(v >= 1 && v <= 10, "polygon device blend state outside supported domain");
-    return v;
-}
-// D3D12 has the same first ten blend/comparison enum values as the legacy API.
-struct PipelineKey
-{
-    std::uint32_t z, zwrite, zfunc, blend_enabled, source, destination, cull, topology;
-    std::uint32_t precise_vs{};           // NEW HOST (R19) opt-in VS variant (gpu_world hybrid mode)
-    std::uint32_t alpha_to_coverage{};    // NEW HOST (R23): A2C PS variant + AlphaToCoverageEnable
-    std::uint32_t smooth_magnification{}; // NEW HOST (R28): Catmull-Rom magnification PS variant
-    std::uint32_t reproject{};            // NEW HOST (R33): GPU re-projection VS + slot stream (same PS/state)
-    auto operator<=>(const PipelineKey &) const = default;
-};
+// Fase 4.1: the fixed-function plan (state checks, pipeline key, constants, active textures,
+// sampler requests) is polygon_plan.cpp's, shared with the other backends.
+using PipelineKey = PolygonPipelineKey;
 // NEW HOST (R23): the sample count is part of the external key (bits 21..26)
 // because an insertion's cache outlives an MSAA change of the recorder.
 std::uint64_t pipeline_key64(const PipelineKey &k, std::uint32_t sample_count)
@@ -114,46 +81,9 @@ SamplerKey sampler_key(const D3D12_SAMPLER_DESC &s)
             std::bit_cast<std::uint32_t>(s.BorderColor[3]), std::bit_cast<std::uint32_t>(s.MinLOD),
             std::bit_cast<std::uint32_t>(s.MaxLOD)};
 }
-constexpr char shader[] = R"(
-cbuffer State:register(b0) {
-    float2 size; uint alpha_enable,alpha_ref;
-    uint alpha_func,specular_enable,enabled0,enabled1;
-    uint4 color0,alpha0,color1,alpha1;
-};
-Texture2D texture0:register(t0); Texture2D texture1:register(t1);
-SamplerState sampler0:register(s0); SamplerState sampler1:register(s1);
-struct Input {float4 p:POSITION;uint diffuse:COLOR0;uint specular:COLOR1;float4 uv:TEXCOORD0;};
-struct Output {float4 p:SV_POSITION;noperspective float4 diffuse:COLOR0;noperspective float4 specular:COLOR1;float4 uv:TEXCOORD0;};
-float4 unpack(uint x){return float4((x>>16)&255,(x>>8)&255,x&255,x>>24)/255.0;}
-Output vs(Input v){Output o;float w=rcp(v.p.w);
-    // New D3D12 raster convention: legacy pixel centers are at integer XY.
-    o.p=float4(((v.p.xy+0.5)/size*2.0-1.0)*float2(1,-1)*w,v.p.z*w,w);
-    o.diffuse=unpack(v.diffuse);o.specular=unpack(v.specular);o.uv=v.uv;return o;
-}
-float4 argument(uint arg,float4 diffuse,float4 current,float4 tex){return arg==0?diffuse:arg==1?current:tex;}
-float4 operation(uint op,float4 a,float4 b){
-    if(op==2)return a;if(op==3)return b;if(op==4)return a*b;
-    if(op==5)return saturate(a*b*2);if(op==6)return saturate(a*b*4);return saturate(a+b);
-}
-float4 stage(uint4 c,uint4 a,float4 diffuse,float4 current,float4 tex){
-    float3 rgb=operation(c.x,argument(c.y,diffuse,current,tex),argument(c.z,diffuse,current,tex)).rgb;
-    float alpha=operation(a.x,argument(a.y,diffuse,current,tex),argument(a.z,diffuse,current,tex)).a;
-    return saturate(float4(rgb,alpha));
-}
-bool compare_alpha(uint a,uint b){
-    if(alpha_func==1)return false;if(alpha_func==2)return a<b;if(alpha_func==3)return a==b;
-    if(alpha_func==4)return a<=b;if(alpha_func==5)return a>b;if(alpha_func==6)return a!=b;
-    return alpha_func==7?a>=b:true;
-}
-float4 ps(Output i):SV_TARGET {
-    float4 c=i.diffuse;
-    if(enabled0!=0){c=stage(color0,alpha0,i.diffuse,c,texture0.Sample(sampler0,color0.w==0?i.uv.xy:i.uv.zw));
-        if(enabled1!=0)c=stage(color1,alpha1,i.diffuse,c,texture1.Sample(sampler1,color1.w==0?i.uv.xy:i.uv.zw));}
-    if(specular_enable!=0)c.rgb=saturate(c.rgb+i.specular.rgb);
-    if(alpha_enable!=0&&!compare_alpha((uint)round(saturate(c.a)*255.0),alpha_ref))discard;
-    return c;
-}
-)";
+constexpr auto &shader = host_shader_text::polygon; // Fase 4.7: text and variants are shared
+using host_shader_text::apply_alpha_to_coverage_text;
+using host_shader_text::apply_smooth_magnification_text;
 // NEW HOST (R33) GPU re-projection VS, compiled from the polygon text above plus
 // this function (the default VS/PS bytes are compiled from the unchanged text).
 // A vertex whose slot moves is un-projected with the exact inverse of its draw's
@@ -246,32 +176,6 @@ ComPtr<ID3DBlob> compile_precise_vertex_shader()
                                         : "polygon precise HLSL compilation failed");
     return result;
 }
-// NEW HOST (R23) alpha-to-coverage PS variant: the same shader text with only
-// the alpha-test discard replaced. For the ordered comparisons (LESS, LESSEQUAL,
-// GREATER, GREATEREQUAL) the output alpha becomes the pass coverage, sharpened
-// around the exact byte threshold of the D3D7 test (half coverage there, full
-// or none one screen-space alpha gradient away), and the PSO enables
-// AlphaToCoverage. NEVER/EQUAL/NOTEQUAL/ALWAYS keep the exact discard. The
-// default PS above is compiled from its unchanged bytes.
-void apply_alpha_to_coverage_text(std::string &text)
-{
-    const std::string test =
-        "    if(alpha_enable!=0&&!compare_alpha((uint)round(saturate(c.a)*255.0),alpha_ref))discard;";
-    const auto at = text.find(test);
-    require(at != std::string::npos && text.find(test, at + 1) == std::string::npos,
-            "polygon alpha-to-coverage PS test text");
-    // Embedded HLSL: one shader line per string literal, kept unsplit.
-    // clang-format off
-    text.replace(at, test.size(),
-        "    float coverage_alpha=saturate(c.a)*255.0;float coverage_edge=max(fwidth(coverage_alpha),0.0625);\n"
-        "    if(alpha_enable!=0){\n"
-        "        if(alpha_func==2||alpha_func==4||alpha_func==5||alpha_func==7){\n"
-        "            float threshold=(float)alpha_ref+((alpha_func==4||alpha_func==5)?0.5:-0.5);\n"
-        "            c.a=saturate(((alpha_func>=5)?coverage_alpha-threshold:threshold-coverage_alpha)/coverage_edge+0.5);\n"
-        "        }else if(!compare_alpha((uint)round(saturate(c.a)*255.0),alpha_ref))discard;\n"
-        "    }");
-    // clang-format on
-}
 ComPtr<ID3DBlob> compile_pixel_text(const std::string &text, const char *name)
 {
     ComPtr<ID3DBlob> result, errors;
@@ -289,49 +193,6 @@ ComPtr<ID3DBlob> compile_alpha_to_coverage_pixel_shader()
     std::string text(shader);
     apply_alpha_to_coverage_text(text);
     return compile_pixel_text(text, "polygon-pretransformed-a2c");
-}
-// NEW HOST (R28) smooth magnification PS variant (opt-in): the same shader text
-// with only the two stage Sample calls replaced. Where the texture is
-// magnified (screen-space UV derivatives under one texel on both axes) the
-// stage is reconstructed with a Catmull-Rom bicubic (9 bilinear taps at level
-// 0, the separable weights folded into bilinear positions); elsewhere it is
-// sampled with SampleGrad and the pixel's own UV gradients (same filtering as
-// Sample). The recorder selects this variant only for draws whose enabled
-// stages all request LINEAR min and mag filtering and whose vertices are not
-// all at one RHW (screen-flat 2D art such as the HUD, text and menus keeps the
-// default PS; point-sampled stages never get it). Composable with A2C.
-void apply_smooth_magnification_text(std::string &text)
-{
-    const auto replace_once = [&text](const std::string &from, const std::string &to) {
-        const auto at = text.find(from);
-        require(at != std::string::npos && text.find(from, at + 1) == std::string::npos,
-                "polygon smooth magnification PS text");
-        text.replace(at, from.size(), to);
-    };
-    replace_once("texture0.Sample(sampler0,", "smooth_sample(texture0,sampler0,");
-    replace_once("texture1.Sample(sampler1,", "smooth_sample(texture1,sampler1,");
-    // Embedded HLSL: one shader line per string literal, kept unsplit.
-    // clang-format off
-    replace_once("float4 ps(Output i):SV_TARGET {",
-        "float4 catmull_rom(Texture2D t,SamplerState s,float2 uv,float2 size){\n"
-        "    float2 p=uv*size;float2 t1=floor(p-0.5)+0.5;float2 f=p-t1;\n"
-        "    float2 w0=f*(-0.5+f*(1.0-0.5*f));float2 w1=1.0+f*f*(-2.5+1.5*f);\n"
-        "    float2 w2=f*(0.5+f*(2.0-1.5*f));float2 w3=f*f*(-0.5+0.5*f);float2 w12=w1+w2;\n"
-        "    float2 c0=(t1-1.0)/size;float2 c12=(t1+w2/w12)/size;float2 c3=(t1+2.0)/size;\n"
-        "    float4 r=t.SampleLevel(s,float2(c0.x,c0.y),0)*(w0.x*w0.y)+t.SampleLevel(s,float2(c12.x,c0.y),0)*(w12.x*w0.y)+t.SampleLevel(s,float2(c3.x,c0.y),0)*(w3.x*w0.y);\n"
-        "    r+=t.SampleLevel(s,float2(c0.x,c12.y),0)*(w0.x*w12.y)+t.SampleLevel(s,float2(c12.x,c12.y),0)*(w12.x*w12.y)+t.SampleLevel(s,float2(c3.x,c12.y),0)*(w3.x*w12.y);\n"
-        "    r+=t.SampleLevel(s,float2(c0.x,c3.y),0)*(w0.x*w3.y)+t.SampleLevel(s,float2(c12.x,c3.y),0)*(w12.x*w3.y)+t.SampleLevel(s,float2(c3.x,c3.y),0)*(w3.x*w3.y);\n"
-        "    return saturate(r);\n"
-        "}\n"
-        "float4 smooth_sample(Texture2D t,SamplerState s,float2 uv){\n"
-        "    float2 gx=ddx(uv);float2 gy=ddy(uv);uint w,h,levels;t.GetDimensions(0,w,h,levels);\n"
-        "    float2 size=float2(w,h);float2 tx=gx*size;float2 ty=gy*size;\n"
-        "    float4 result;\n"
-        "    [branch] if(max(dot(tx,tx),dot(ty,ty))<1.0) result=catmull_rom(t,s,uv,size); else result=t.SampleGrad(s,uv,gx,gy);\n"
-        "    return result;\n"
-        "}\n"
-        "float4 ps(Output i):SV_TARGET {");
-    // clang-format on
 }
 ComPtr<ID3DBlob> compile_smooth_pixel_shader(bool coverage)
 {
@@ -353,78 +214,23 @@ constexpr D3D12_INPUT_ELEMENT_DESC reprojection_input[]{
     {"COLOR", 1, DXGI_FORMAT_R32_UINT, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"BLENDINDICES", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
-D3D12_SAMPLER_DESC sampler(const PolygonDeviceState &state, unsigned stage, const PolygonRasterQuality &quality,
+// The D3D12 descriptor of a planned stage's sampler (Fase 4.3: the decisions are polygon_plan.cpp's).
+D3D12_SAMPLER_DESC sampler(const PolygonSamplerRequest &request, const PolygonRasterQuality &quality,
                            const PolygonGpuTexture &bound)
 {
-    const auto u = ts(state, stage, 13), v = ts(state, stage, 14), mag = ts(state, stage, 16),
-               min = ts(state, stage, 17), mip = ts(state, stage, 18);
-    require(u >= 1 && u <= 3 && v >= 1 && v <= 3, "polygon sampler address outside wrap/mirror/clamp domain");
-    require(mag >= 1 && mag <= 2 && min >= 1 && min <= 2 && mip <= 2,
-            "polygon sampler filter outside point/linear domain");
+    const auto shared = resolve_polygon_sampler(request, quality, bound.resource->GetDesc().MipLevels);
     D3D12_SAMPLER_DESC s{};
-    s.Filter = static_cast<D3D12_FILTER>((min == 2 ? 0x10 : 0) | (mag == 2 ? 4 : 0) | (mip == 2 ? 1 : 0));
-    s.AddressU = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(u);
-    s.AddressV = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(v);
+    s.Filter = shared.anisotropic ? D3D12_FILTER_ANISOTROPIC
+                                  : static_cast<D3D12_FILTER>((shared.min_linear ? 0x10 : 0) |
+                                                              (shared.mag_linear ? 4 : 0) | (shared.mip_linear ? 1 : 0));
+    s.AddressU = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(shared.address_u);
+    s.AddressV = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(shared.address_v);
     s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    s.MaxAnisotropy = 1;
+    s.MaxAnisotropy = shared.max_anisotropy;
     s.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-    s.MaxLOD = mip == 0 ? 0 : D3D12_FLOAT32_MAX;
-    // NEW HOST (R23). Only a stage whose game state asks for LINEAR min AND mag
-    // (D3DTFN_LINEAR/D3DTFG_LINEAR) is upgraded; its MIPFILTER (the game has no
-    // mips, so it requests D3DTFP_NONE) is overridden to use the whole chain.
-    // POINT requests and Filter::original keep the descriptor above, except
-    // that D3DTFP_NONE (1) on a texture that now HAS mips samples level 0 only,
-    // which is what NONE means (the pre-R23 mapping never met a mipped texture).
-    if (quality.filter != PolygonRasterQuality::Filter::original && min == 2 && mag == 2)
-    {
-        const bool anisotropic = quality.filter == PolygonRasterQuality::Filter::anisotropic;
-        s.Filter = anisotropic ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-        s.MaxAnisotropy = anisotropic ? quality.anisotropy : 1u;
-        s.MinLOD = 0;
-        s.MaxLOD = D3D12_FLOAT32_MAX;
-        // NEW HOST (R28): texture_sharpness, higher = sharper (upgraded stages only).
-        if (quality.texture_sharpness != 0)
-            s.MipLODBias = -0.25f * static_cast<float>(quality.texture_sharpness);
-    }
-    else if (mip == 1 && bound.resource->GetDesc().MipLevels > 1)
-        s.MaxLOD = 0;
+    s.MipLODBias = shared.mip_lod_bias;
+    s.MaxLOD = shared.single_level ? 0 : D3D12_FLOAT32_MAX;
     return s;
-}
-// NEW HOST (R30 perf_renderer): the per-token texture() scan moved into record()
-// (cached_texture: one flat bank index, the same checks, order and messages).
-void validate_stage(std::array<std::uint32_t, 24> &constants, std::array<D3D12_SAMPLER_DESC, 2> &samplers,
-                    const PolygonDeviceState &state, unsigned stage, const PolygonRasterQuality &quality,
-                    const PolygonGpuTexture &bound)
-{
-    const auto start = 8 + stage * 8;
-    for (unsigned component = 0; component < 2; ++component)
-    {
-        const auto offset = start + component * 4;
-        const auto op = ts(state, stage, 1 + component * 3);
-        if (component == 1 && stage != 0 && op == 1)
-        {
-            // NEW HOST platform policy (not recovered behavior): source world
-            // multitexture (433F40 route) enables stage1 COLOROP=ADD but never
-            // writes stage1 ALPHAOP, which keeps the D3D7 default DISABLE. D3D7
-            // leaves that pair undefined; fixed-function hardware passes the
-            // previous stage alpha through. Encode exactly that: SELECTARG1(CURRENT).
-            constants[offset] = 2;
-            constants[offset + 1] = 1;
-            constants[offset + 2] = 1;
-            continue;
-        }
-        require(op >= 2 && op <= 7, "polygon texture operation outside qualified platform subset");
-        constants[offset] = op;
-        for (unsigned a = 1; a <= 2; ++a)
-        {
-            auto arg = ts(state, stage, 1 + component * 3 + a);
-            require(arg <= 2, "polygon texture argument outside diffuse/current/texture subset");
-            constants[offset + a] = arg;
-        }
-    }
-    constants[start + 3] = ts(state, stage, 11);
-    require(constants[start + 3] <= 1, "polygon texture coordinate index outside FVF2C4");
-    samplers[stage] = sampler(state, stage, quality, bound);
 }
 std::size_t align_up(std::size_t value, std::size_t alignment)
 {
@@ -440,16 +246,6 @@ D3D12_PRIMITIVE_TOPOLOGY topology(std::uint32_t type)
                        : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 }
 using TexturePair = std::array<const PolygonGpuTexture *, 2>;
-// NEW HOST (R30 perf_renderer) finiteness of a binary32 word without the CRT
-// classification call: finite exactly when the exponent is not all ones, which
-// is std::isfinite(std::bit_cast<float>(word)) for every one of the 2^32 words.
-constexpr bool finite_word(std::uint32_t word) noexcept
-{
-    return (word & 0x7F800000u) != 0x7F800000u;
-}
-static_assert(finite_word(0x00000000u) && finite_word(0x80000001u) && finite_word(0x7F7FFFFFu) &&
-              !finite_word(0x7F800000u) && !finite_word(0xFF800000u) && !finite_word(0x7FC00000u) &&
-              !finite_word(0xFFFFFFFFu));
 // NEW HOST (R30 perf_renderer) open-addressing index from a 64-bit key to a
 // 32-bit value, replacing the per-frame std::map/std::unordered_map scratch
 // (one heap node per insert). clear() is O(1) (generation stamps) and keeps
@@ -893,91 +689,20 @@ struct FrameView
 FrameView frame_view(std::uint32_t width, std::uint32_t height, const PolygonLogicalRasterExtent &logical,
                      bool wide_canvas, const host_wide::Layout &wide_layout)
 {
-    // Keep the shader's existing +0.5 in logical coordinates exactly once.
-    // D3D12's physical viewport performs scaling; RHW/UV/depth are untouched.
-    const double scale = std::min(double(width) / logical.width, double(height) / logical.height);
-    const float fitted_width = static_cast<float>(logical.width * scale),
-                fitted_height = static_cast<float>(logical.height * scale);
-    const D3D12_VIEWPORT viewport =
-        wide_canvas ?
-                    // NEW HOST (R20): whole canvas -> whole target (origin 0 unless the canvas clamp left bars).
-            D3D12_VIEWPORT{wide_layout.output_origin_x,
-                           wide_layout.output_origin_y,
-                           static_cast<float>(double(wide_layout.canvas_width) * wide_layout.pixels_per_unit),
-                           static_cast<float>(double(wide_layout.canvas_height) * wide_layout.pixels_per_unit),
-                           0,
-                           1}
-                    : D3D12_VIEWPORT{(static_cast<float>(width) - fitted_width) * 0.5f,
-                                     (static_cast<float>(height) - fitted_height) * 0.5f,
-                                     fitted_width,
-                                     fitted_height,
-                                     0,
-                                     1};
+    // Fase 4.5: the arithmetic is polygon_plan.cpp's, shared with the other backends.
+    const auto canvas = plan_polygon_canvas(width, height, logical, wide_canvas, wide_layout);
+    const D3D12_VIEWPORT viewport{canvas.viewport_x,     canvas.viewport_y, canvas.viewport_width,
+                                  canvas.viewport_height, 0,                 1};
     return {viewport, D3D12_RECT{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)}};
 }
 // Vertex payload (with the R20 canvas offset) and absolute R32 indices of the planned draws.
+// Fase 4.1: the geometry writer is polygon_plan.hpp's, shared with the other backends.
 void write_polygon_geometry(const std::vector<PlannedDraw> &draws, std::byte *vertex_out, std::uint32_t *index_out,
                             float canvas_offset_x, float canvas_offset_y, PolygonGpuRecording &result)
 {
-    const bool offset_canvas = canvas_offset_x != 0.0f || canvas_offset_y != 0.0f;
-    for (const auto &draw : draws)
-    {
-        const auto &c = *draw.source;
-        const auto n = c.vertices.size() * 40;
-        if (n && !offset_canvas)
-            std::memcpy(vertex_out + draw.first_vertex * 40, c.vertices.data(), n);
-        else if (n)
-        {
-            // NEW HOST (R20) canvas: offset the uploaded copy of X/Y (FVF 2C4
-            //  words 0/1, 40-byte stride) into canvas coordinates.
-            // NEW HOST (R30 perf_renderer): the offset is applied to the captured
-            // words on their way into the upload page (one sequential write per
-            // vertex) instead of reading the words back from the write-combined
-            // (uncached) page. Same binary32 additions of the same bits.
-            auto *words = vertex_out + draw.first_vertex * 40;
-            for (const auto &vertex : c.vertices)
-            {
-                auto moved = vertex.words;
-                const float x = std::bit_cast<float>(moved[0]) + canvas_offset_x;
-                const float y = std::bit_cast<float>(moved[1]) + canvas_offset_y;
-                moved[0] = std::bit_cast<std::uint32_t>(x);
-                moved[1] = std::bit_cast<std::uint32_t>(y);
-                std::memcpy(words, moved.data(), 40);
-                words += 40;
-            }
-        }
-        result.vertex_bytes += n;
-        result.index_bytes += draw.index_count * 2; // captured WORD payload / fan expansion, as before
-        if (!draw.uses_indices)
-            continue;
-        // Absolute R32 indices into this recording's single vertex region.
-        const auto base = static_cast<std::uint32_t>(draw.first_vertex);
-        auto *out = index_out + draw.first_index;
-        if (c.type == 6)
-        {
-            const auto used = c.indexed ? c.indices.size() : c.vertices.size();
-            const auto at = [&](std::size_t i) -> std::uint32_t {
-                return base + (c.indexed ? c.indices[i] : static_cast<std::uint32_t>(i));
-            };
-            const auto behind = [&](std::size_t i) { return !(std::bit_cast<float>(c.vertices[i].words[3]) > 0); };
-            for (std::size_t i = 1; i + 1 < used; ++i)
-            {
-                if (draw.drop_nonpositive_rhw && (behind(0) || behind(i) || behind(i + 1)))
-                { // PORT-FIX-012: zero-area, same index count
-                    *out++ = at(0);
-                    *out++ = at(0);
-                    *out++ = at(0);
-                    continue;
-                }
-                *out++ = at(0);
-                *out++ = at(i);
-                *out++ = at(i + 1);
-            }
-        }
-        else
-            for (const auto index : c.indices)
-                *out++ = base + index;
-    }
+    const auto bytes = sgn::write_polygon_geometry(draws, vertex_out, index_out, canvas_offset_x, canvas_offset_y);
+    result.vertex_bytes += bytes.vertex;
+    result.index_bytes += bytes.index;
 }
 // NEW HOST (R33) per planned draw of a re-projected frame: its re-projection PSO
 // (the same key with the re-projection VS), the moving bits of its slots, its
@@ -1845,20 +1570,13 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
     // fills the whole target; host_wide_layout.hpp. Exact-target admission and
     // the original 4:3 presentation keep canvas==logical, offset 0 (identity).
     const auto wide_layout = host_wide::compute_layout(width, height, host_wide::original_4x3());
-    const bool wide_canvas = retained_canvas.has_value() && wide_layout.wide();
-    float canvas_width = static_cast<float>(logical.width), canvas_height = static_cast<float>(logical.height);
-    float canvas_offset_x = 0.0f, canvas_offset_y = 0.0f;
+    const auto planned_canvas = plan_polygon_canvas(width, height, logical, retained_canvas.has_value(), wide_layout);
+    const bool wide_canvas = planned_canvas.wide;
+    const float canvas_width = planned_canvas.canvas_width, canvas_height = planned_canvas.canvas_height;
+    const float canvas_offset_x = planned_canvas.offset_x, canvas_offset_y = planned_canvas.offset_y;
     if (wide_canvas)
-    {
-        const double units_x = double(logical.width) / host_wide::source_width,
-                     units_y = double(logical.height) / host_wide::source_height;
-        canvas_width = static_cast<float>(double(wide_layout.canvas_width) * units_x);
-        canvas_height = static_cast<float>(double(wide_layout.canvas_height) * units_y);
-        canvas_offset_x = static_cast<float>(double(wide_layout.extend_x) * units_x);
-        canvas_offset_y = static_cast<float>(double(wide_layout.extend_y) * units_y);
         require(canvas_width > 0.0f && canvas_height > 0.0f && canvas_width <= 16384.0f && canvas_height <= 16384.0f,
                 "polygon widescreen canvas outside D3D12 bound");
-    }
     {
         // NEW HOST (R19) insertions: ordered, in range, non-null (never source data).
         std::size_t previous = 0;
@@ -1967,66 +1685,28 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
         if (plan_cache)
             return *plan_cache;
         StatePlan plan;
-        require(rs(state, 4) == 1 && rs(state, 8) == 3 && rs(state, 9) == 2,
-                "polygon GPU requires source perspective/solid/Gouraud state");
-        require(rs(state, 28) == 0, "polygon GPU fog-enabled path is not implemented");
-        require(rs(state, 41) == 0, "polygon GPU legacy color-key-enabled path is not qualified");
-        auto cull = rs(state, 22);
-        require(cull >= 1 && cull <= 3, "polygon cull state outside source domain");
-        plan.key = {boolean(rs(state, 7)),
-                    boolean(rs(state, 14)),
-                    comparison(rs(state, 23)),
-                    boolean(rs(state, 27)),
-                    blend(rs(state, 19)),
-                    blend(rs(state, 20)),
-                    cull,
-                    0u,
-                    p.precise ? 1u : 0u};
-        auto &k = plan.constants;
-        k[0] = std::bit_cast<std::uint32_t>(canvas_width);
-        k[1] = std::bit_cast<std::uint32_t>(canvas_height); // NEW HOST (R20): ==logical extent unless wide_canvas
-        k[2] = boolean(rs(state, 15));
-        k[3] = rs(state, 24);
-        require(k[3] <= 255, "polygon alpha reference outside byte domain");
-        k[4] = comparison(rs(state, 25));
-        k[5] = boolean(rs(state, 29));
-        bool enabled = true;
-        for (unsigned s = 0; s < 2; ++s)
-        {
-            if (!enabled)
-                break;
-            const auto op = ts(state, s, 1);
-            if (op == 1)
+        // Fase 4.1: the shared plan; cached_texture runs at the same point as before, with the
+        // same checks and messages, through the plan's texture callback.
+        const auto shared = plan_polygon_state(state, canvas_width, canvas_height, p.precise,
+                                               [&](std::uint32_t token) { (void)cached_texture(token); });
+        plan.key = shared.key;
+        plan.constants = shared.constants;
+        for (unsigned stage = 0; stage < 2; ++stage)
+            if (shared.textures[stage])
             {
-                enabled = false;
-                continue;
+                plan.textures[stage] = cached_texture(shared.textures[stage]); // verified above: no new check
+                plan.samplers[stage] = sampler(*shared.samplers[stage], p.quality, *plan.textures[stage]);
             }
-            plan.textures[s] = cached_texture(value(state.texture[s]));
-            if (!plan.textures[s])
-            {
-                enabled = false;
-                continue;
-            }
-            k[6 + s] = 1;
-            validate_stage(k, plan.samplers, state, s, p.quality, *plan.textures[s]);
-        }
         // NEW HOST (R23): alpha-tested opaque draws (ALPHATESTENABLE, blending off,
         // ordered comparison) take the alpha-to-coverage variant under MSAA.
         // Any other combination, 1 sample or the setting off: exact discard path.
-        plan.key.alpha_to_coverage = (p.quality.alpha_to_coverage && p.samples.Count > 1 && k[2] == 1 &&
-                                      plan.key.blend_enabled == 0 && (k[4] == 2 || k[4] == 4 || k[4] == 5 || k[4] == 7))
-                                         ? 1u
-                                         : 0u;
+        plan.key.alpha_to_coverage = polygon_alpha_to_coverage(shared, p.quality.alpha_to_coverage, p.samples.Count) ? 1u : 0u;
         // NEW HOST (R28): smooth magnification only for textured draws whose
         // enabled stages all request LINEAR min and mag (never point sampling).
-        plan.smooth_capable = plan.textures[0] != nullptr;
-        for (unsigned stage = 0; stage < 2 && plan.smooth_capable; ++stage)
-            if (plan.textures[stage])
-                plan.smooth_capable = ts(state, stage, 16) == 2 && ts(state, stage, 17) == 2;
-        plan.smooth_eligible = p.quality.smooth_magnification && plan.smooth_capable;
+        plan.smooth_capable = shared.smooth_capable;
+        plan.smooth_eligible = polygon_smooth_eligible(shared, p.quality.smooth_magnification);
         // NEW HOST (R28b): quality-independent A2C eligibility, remembered for prewarm.
-        plan.coverage_capable =
-            k[2] == 1 && plan.key.blend_enabled == 0 && (k[4] == 2 || k[4] == 4 || k[4] == 5 || k[4] == 7);
+        plan.coverage_capable = shared.coverage_capable;
         // Preserve the old inactive-stage descriptor exactly (interned later).
         for (unsigned stage = 0; stage < 2; ++stage)
             if (!plan.textures[stage])
@@ -2072,14 +1752,8 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
                 // Planned exactly like a draw of this type/flags/viewport; only
                 // the vertex payload checks are absent (the payload is GPU-side).
                 const auto &r = *insertion.draw;
-                require(r.type == 2 || r.type == 4 || r.type == 5 || r.type == 6,
-                        "polygon draw FVF/topology outside source subset");
-                require(r.type != 2 || r.flags == 0x14, "polygon line list outside source431F10/431830 domain");
-                require(r.flags == 0x1c || r.flags == 0x14 || r.flags == 0, "polygon draw flags outside source subset");
-                require(r.viewport.full_width == static_cast<std::int32_t>(logical.width) &&
-                            r.viewport.full_height == static_cast<std::int32_t>(logical.height),
-                        retained_canvas ? "polygon retained canvas differs from captured projection"
-                                        : "polygon frame must be projected for the actual target size");
+                validate_polygon_insertion_draw(r.type, r.flags, r.viewport, logical.width, logical.height,
+                                                retained_canvas.has_value()); // Fase 4.1: shared checks
                 auto &plan = plan_state();
                 PlannedDraw draw{};
                 draw.pipeline = plan.key;
@@ -2137,17 +1811,8 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
             else
             {
                 const auto &c = std::get<CapturedPolygonDraw>(command);
-                require(c.fvf == 0x2c4 && (c.type == 2 || c.type == 4 || c.type == 5 || c.type == 6),
-                        "polygon draw FVF/topology outside source subset");
-                require(c.type != 2 || (!c.indexed && (c.vertices.size() == 2 || c.vertices.size() == 8) &&
-                                        c.indices.empty() && c.flags == 0x14),
-                        "polygon line list outside source431F10/431830 domain");
-                require(c.flags == 0x1c || c.flags == 0x14 || c.flags == 0, "polygon draw flags outside source subset");
-                require(c.viewport.full_width == static_cast<std::int32_t>(logical.width) &&
-                            c.viewport.full_height == static_cast<std::int32_t>(logical.height),
-                        retained_canvas ? "polygon retained canvas differs from captured projection"
-                                        : "polygon frame must be projected for the actual target size");
-                require(c.vertices.size() <= 65536, "polygon draw exceeds WORD vertex domain");
+                // Fase 4.1: shared checks (polygon_plan.cpp), before the state plan as before.
+                validate_polygon_draw_header(c, logical.width, logical.height, retained_canvas.has_value());
                 auto &plan = plan_state();
                 PlannedDraw draw{};
                 draw.source = &c;
@@ -2158,68 +1823,21 @@ PolygonGpuRecording PolygonD3D12::record_frame(ID3D12GraphicsCommandList &list, 
                 draw.pipeline.topology = c.type == 2 ? 2u : 3u;
                 draw.constants = plan.constants;
                 draw.textures = plan.textures;
-                const auto &k = draw.constants;
-                const auto used = c.indexed ? c.indices.size() : c.vertices.size();
-                // A source screen fan can retain0..2 vertices. Preserve its API
-                // command and payload; expansion below yields zero complete
-                // triangles and the indexed draw uses zero indices. No source
-                // packet is dropped or padded to a fabricated triangle.
-                require(c.type == 2 || (c.type == 4 && used % 3 == 0) || (c.type == 5 && (used == 0 || used >= 3)) ||
-                            c.type == 6,
-                        "polygon primitive element count");
-                const auto vertex_count = c.vertices.size();
-                for (const auto index : c.indices)
-                    require(index < vertex_count, "polygon GPU index outside captured vertices");
-                const unsigned uv0 = k[6] ? 6u + 2u * k[11] : 0u, uv1 = k[7] ? 6u + 2u * k[19] : 0u;
-                // PORT-FIX-012: only the 432F60 screen fans (type 6, not indexed,
-                // flags 14h) can carry a ring point that 41E410 rejected (raw world
-                // XYZ, so RHW<=0). D3D7 drew them unclipped (DONOTCLIP); the D3D12
-                // pipeline cannot. Their triangles touching such a vertex are not
-                // rasterized; every other draw keeps the hard requirement.
-                const bool screen_fan = c.type == 6 && !c.indexed && c.flags == 0x14;
-                bool screen_flat = true; // NEW HOST (R28): every vertex at the first vertex's RHW bits
-                // NEW HOST (R30 perf_renderer): finite_word == std::isfinite(bit_cast<float>) (no CRT call).
-                for (std::size_t vertex_index = 0; vertex_index < c.vertices.size(); ++vertex_index)
-                {
-                    const auto &w = c.vertices[vertex_index].words;
-                    screen_flat = screen_flat && w[3] == c.vertices[0].words[3];
-                    for (unsigned i = 0; i < 4; ++i)
-                        require(finite_word(w[i]), "nonfinite polygon GPU XYZRHW");
-                    if (!(std::bit_cast<float>(w[3]) > 0))
-                    {
-                        if (screen_fan)
-                        {
-                            draw.drop_nonpositive_rhw = true;
-                            continue;
-                        }
-                        char detail[256];
-                        std::snprintf(detail, sizeof detail,
-                                      "polygon GPU requires positive reciprocal W (command %zu, type %u, flags %02X, "
-                                      "vertex %zu/%zu, XYZRHW %08X %08X %08X %08X)",
-                                      command_index, unsigned(c.type), unsigned(c.flags), vertex_index,
-                                      c.vertices.size(), unsigned(w[0]), unsigned(w[1]), unsigned(w[2]),
-                                      unsigned(w[3]));
-                        require(false, detail);
-                    }
-                    if (uv0)
-                        require(finite_word(w[uv0]) && finite_word(w[uv0 + 1]),
-                                "polygon GPU active UV pair is nonfinite");
-                    if (uv1)
-                        require(finite_word(w[uv1]) && finite_word(w[uv1 + 1]),
-                                "polygon GPU active UV pair is nonfinite");
-                }
+                // Fase 4.1: shared payload checks and facts (polygon_plan.cpp), after the state plan as before.
+                const auto payload = check_polygon_draw_payload(c, draw.constants, command_index);
+                draw.drop_nonpositive_rhw = payload.drop_nonpositive_rhw;
                 // NEW HOST (R28): perspective (world) draws only; screen-flat 2D keeps the default PS.
-                draw.pipeline.smooth_magnification = plan.smooth_eligible && !screen_flat ? 1u : 0u;
-                const std::size_t fan_count = c.type == 6 && used > 2 ? (used - 2) * 3 : 0;
+                draw.pipeline.smooth_magnification = plan.smooth_eligible && !payload.screen_flat ? 1u : 0u;
+                const auto vertex_count = c.vertices.size();
                 // Pre-R19 upload accounting, kept for the identical host bound below.
                 bytes += vertex_count * 40;
-                draw.index_count = c.type == 6 ? fan_count : c.indices.size();
+                draw.index_count = payload.index_count;
                 bytes += (draw.index_count * 2 + 3) & ~std::size_t(3);
                 require(bytes <= 256 * 1024 * 1024, "polygon GPU frame upload exceeds host safety bound");
                 require(draws.size() < polygon_gpu_srv_draw_limit, "polygon GPU frame exceeds SRV descriptor limit");
                 draw.first_vertex = vertices_total;
                 vertices_total += vertex_count;
-                draw.uses_indices = c.indexed || c.type == 6;
+                draw.uses_indices = payload.uses_indices;
                 if (draw.uses_indices)
                 {
                     draw.first_index = indices_total;

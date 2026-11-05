@@ -56,22 +56,35 @@ bool token_present(std::wstring_view command_line, std::wstring_view token)
 }
 bool environment_requests_4x3() noexcept
 {
+#ifdef _WIN32
     wchar_t *value = nullptr;
     std::size_t length = 0;
     // _wdupenv_s keeps /W4 /WX clean (getenv is deprecated under MSVC).
     if (_wdupenv_s(&value, &length, L"SGN_ASPECT") != 0 || !value)
         return false;
+#else
+    const char *narrow = std::getenv("SGN_ASPECT");
+    if (!narrow)
+        return false;
+#endif
     bool result = false;
     try
     {
+#ifdef _WIN32
         const auto text = lower(value);
+#else
+        // Byte-wise widening: only the ASCII spellings below can match.
+        const auto text = lower(std::wstring(narrow, narrow + std::char_traits<char>::length(narrow)));
+#endif
         result = text == L"4x3" || text == L"4:3" || text == L"original";
     }
     catch (...)
     {
         result = false;
     }
+#ifdef _WIN32
     std::free(value);
+#endif
     return result;
 }
 } // namespace

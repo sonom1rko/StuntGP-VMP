@@ -91,7 +91,8 @@ std::vector<std::uint16_t> tga_words(std::span<const std::uint8_t> bytes, WorldM
     require(bytes.size() >= 18 && bytes[2] == 2 && bytes[16] == 24, "unsupported source TGA type");
     s.width = s.tga_width = half(bytes, 12);
     s.height = s.tga_height = half(bytes, 14);
-    const auto count = std::uint64_t(s.width) * s.height, start = std::size_t(18) + bytes[0];
+    const auto count = std::uint64_t(s.width) * s.height;
+    const auto start = std::size_t(18) + bytes[0];
     require(count > 0 && count <= 4 * 1024 * 1024 && start <= bytes.size() && count * 3 <= bytes.size() - start,
             "source TGA payload bounds");
     std::vector<std::uint16_t> out(static_cast<std::size_t>(count));

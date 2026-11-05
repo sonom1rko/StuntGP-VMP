@@ -58,6 +58,7 @@ struct Settings
     bool smooth_magnification{false};   // higher-order filtering when textures are magnified (opt-in)
     bool bloom{false};                  // glow on the game's own additive lights: trails, flares (opt-in)
     bool smooth_effects{true};          // interpolation also moves trails, particles and shadows at display rate
+    bool discord_presence{true};        // show the game on the Discord profile (not on Windows yet)
     bool operator==(const Settings &) const = default;
 };
 

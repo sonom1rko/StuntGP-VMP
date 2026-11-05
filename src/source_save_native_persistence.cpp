@@ -15,7 +15,11 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "sgn/platform/win32_host.hpp"
+#endif
 namespace sgn::retail
 {
 namespace

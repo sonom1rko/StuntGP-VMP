@@ -7,7 +7,7 @@ namespace sgn::retail
 {
 bool source_music_buffer_size_45fe6d(AudioStreamState &stream, std::uint8_t saved_bl)
 {
-#if defined(_M_X64)
+#if defined(_M_X64) || !defined(_WIN32) // NEW, porting macOS/Linux: src/source_music_buffer_size_portable.cpp
     SourceMusicBufferSizeFields fields{&stream.field_df1c,     &stream.format.bytes_per_second,
                                        &stream.field_df14,     &stream.field_df20,
                                        &stream.field_df0c,     &stream.field_df24,

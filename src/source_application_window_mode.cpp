@@ -1,7 +1,9 @@
 #include "sgn/source_application_window_mode.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/host_profiler.hpp"
+#if defined(_WIN32)
 #include <Windows.h>
+#endif
 
 namespace sgn::retail
 {
@@ -33,9 +35,11 @@ void SourceApplicationWindowModeServices::window_mode_44e4b0(std::uint32_t mode)
         if ((*caps[0] & 0x200000u) != 0)
             recreate_surface_422f30();
         device_slot28_61c380();
+#if defined(_WIN32)
         (void)DrawMenuBar(reinterpret_cast<HWND>(window_handle_61c398()));
         // Read the window again: DrawMenuBar may cause reentrant processing.
         (void)RedrawWindow(reinterpret_cast<HWND>(window_handle_61c398()), nullptr, nullptr, 0x400u);
+#endif
         frontend_.world().outer.source_word_612994 = 0; // full44E490
         return;
     }

@@ -1,5 +1,6 @@
 #include "sgn/host_post_process_d3d12.hpp"
 #include "sgn/host_shader_cache.hpp"
+#include "sgn/host_shader_text.hpp"
 #include "sgn/polygon_reprojection.hpp"
 #include "sgn/host_profiler.hpp"
 #include "sgn/renderer.hpp"
@@ -52,126 +53,7 @@ D3D12_RESOURCE_BARRIER transition(ID3D12Resource &resource, D3D12_RESOURCE_STATE
 // The FXAA function is the R23 algorithm of sdr_gamma_d3d12.cpp (same
 // constants, search steps and taps) without the ramp: the ramp is applied
 // once, at the end of the frame, by the unchanged plain gamma pass.
-constexpr char shader[] = R"(
-Texture2D<float4> image : register(t0);
-Texture2D<float4> extra : register(t1);
-SamplerState bilinear : register(s0);
-cbuffer Constants : register(b0) { float2 rcp_target; float2 rcp_image; float2 rcp_extra; float strength; float unused; };
-float4 vs(uint id : SV_VertexID) : SV_Position {
-    float2 p=float2((id<<1)&2,id&2);
-    return float4(p*float2(2,-2)+float2(-1,1),0,1);
-}
-float3 at(Texture2D<float4> t,float2 uv) { return t.SampleLevel(bilinear,uv,0).rgb; }
-float3 tent(Texture2D<float4> t,float2 uv,float2 h) {
-    float3 sum=at(t,uv+float2(-2.0*h.x,0))+at(t,uv+float2(2.0*h.x,0))+at(t,uv+float2(0,-2.0*h.y))+at(t,uv+float2(0,2.0*h.y));
-    sum+=(at(t,uv+float2(-h.x,-h.y))+at(t,uv+float2(h.x,-h.y))+at(t,uv+float2(-h.x,h.y))+at(t,uv+float2(h.x,h.y)))*2.0;
-    return sum*(1.0/12.0);
-}
-float4 reduce4(float4 position : SV_Position) : SV_Target {
-    float2 corner=floor(position.xy)*4.0;
-    float3 sum=at(image,(corner+float2(1,1))*rcp_image)+at(image,(corner+float2(3,1))*rcp_image)
-              +at(image,(corner+float2(1,3))*rcp_image)+at(image,(corner+float2(3,3))*rcp_image);
-    return float4(sum*0.25,1);
-}
-float4 down(float4 position : SV_Position) : SV_Target {
-    float2 uv=position.xy*rcp_target;
-    float2 o=rcp_image;
-    float3 sum=at(image,uv)*4.0+at(image,uv-o)+at(image,uv+o)+at(image,uv+float2(o.x,-o.y))+at(image,uv+float2(-o.x,o.y));
-    return float4(sum*0.125,1);
-}
-float4 up(float4 position : SV_Position) : SV_Target {
-    float2 uv=position.xy*rcp_target;
-    return float4(tent(image,uv,rcp_image*0.5)+extra.Load(int3(int2(position.xy),0)).rgb,1);
-}
-#if FXAA
-float luma(float3 rgb) { return dot(rgb,float3(0.299,0.587,0.114)); }
-float luma_at(float2 p) { return luma(image.SampleLevel(bilinear,p,0).rgb); }
-static const float steps[8]={1.0,1.5,2.0,2.0,2.0,2.0,4.0,8.0};
-float3 fxaa(float2 posM,float3 rgbM) {
-    float lumaM=luma(rgbM);
-    float lumaS=luma(image.SampleLevel(bilinear,posM,0,int2( 0, 1)).rgb);
-    float lumaE=luma(image.SampleLevel(bilinear,posM,0,int2( 1, 0)).rgb);
-    float lumaN=luma(image.SampleLevel(bilinear,posM,0,int2( 0,-1)).rgb);
-    float lumaW=luma(image.SampleLevel(bilinear,posM,0,int2(-1, 0)).rgb);
-    float rangeMax=max(max(lumaN,lumaW),max(lumaE,max(lumaS,lumaM)));
-    float rangeMin=min(min(lumaN,lumaW),min(lumaE,min(lumaS,lumaM)));
-    float range=rangeMax-rangeMin;
-    if(range<max(0.0833,rangeMax*0.166)) return rgbM;
-    float lumaNW=luma(image.SampleLevel(bilinear,posM,0,int2(-1,-1)).rgb);
-    float lumaSE=luma(image.SampleLevel(bilinear,posM,0,int2( 1, 1)).rgb);
-    float lumaNE=luma(image.SampleLevel(bilinear,posM,0,int2( 1,-1)).rgb);
-    float lumaSW=luma(image.SampleLevel(bilinear,posM,0,int2(-1, 1)).rgb);
-    float lumaNS=lumaN+lumaS;
-    float lumaWE=lumaW+lumaE;
-    float lumaNESE=lumaNE+lumaSE;
-    float lumaNWNE=lumaNW+lumaNE;
-    float lumaNWSW=lumaNW+lumaSW;
-    float lumaSWSE=lumaSW+lumaSE;
-    float edgeHorz=abs(-2.0*lumaW+lumaNWSW)+abs(-2.0*lumaM+lumaNS)*2.0+abs(-2.0*lumaE+lumaNESE);
-    float edgeVert=abs(-2.0*lumaS+lumaSWSE)+abs(-2.0*lumaM+lumaWE)*2.0+abs(-2.0*lumaN+lumaNWNE);
-    bool horzSpan=edgeHorz>=edgeVert;
-    float subpixA=(lumaNS+lumaWE)*2.0+lumaNWSW+lumaNESE;
-    if(!horzSpan) { lumaN=lumaW; lumaS=lumaE; }
-    float lengthSign=horzSpan?rcp_target.y:rcp_target.x;
-    float subpixB=subpixA*(1.0/12.0)-lumaM;
-    float gradientN=lumaN-lumaM;
-    float gradientS=lumaS-lumaM;
-    float lumaNN=lumaN+lumaM;
-    float lumaSS=lumaS+lumaM;
-    bool pairN=abs(gradientN)>=abs(gradientS);
-    float gradient=max(abs(gradientN),abs(gradientS));
-    if(pairN) lengthSign=-lengthSign;
-    float subpixC=saturate(abs(subpixB)/range);
-    float2 posB=posM;
-    float2 offNP=horzSpan?float2(rcp_target.x,0.0):float2(0.0,rcp_target.y);
-    if(horzSpan) posB.y+=lengthSign*0.5; else posB.x+=lengthSign*0.5;
-    if(!pairN) lumaNN=lumaSS;
-    float gradientScaled=gradient*0.25;
-    float lumaMM=lumaM-lumaNN*0.5;
-    bool lumaMLTZero=lumaMM<0.0;
-    float2 posN=posB-offNP*steps[0];
-    float2 posP=posB+offNP*steps[0];
-    float lumaEndN=luma_at(posN)-lumaNN*0.5;
-    float lumaEndP=luma_at(posP)-lumaNN*0.5;
-    bool doneN=abs(lumaEndN)>=gradientScaled;
-    bool doneP=abs(lumaEndP)>=gradientScaled;
-    if(!doneN) posN-=offNP*steps[1];
-    if(!doneP) posP+=offNP*steps[1];
-    [unroll] for(uint i=2;i<8;++i) {
-        if(!doneN) { lumaEndN=luma_at(posN)-lumaNN*0.5; doneN=abs(lumaEndN)>=gradientScaled; }
-        if(!doneP) { lumaEndP=luma_at(posP)-lumaNN*0.5; doneP=abs(lumaEndP)>=gradientScaled; }
-        if(!doneN) posN-=offNP*steps[i];
-        if(!doneP) posP+=offNP*steps[i];
-    }
-    float dstN=horzSpan?posM.x-posN.x:posM.y-posN.y;
-    float dstP=horzSpan?posP.x-posM.x:posP.y-posM.y;
-    bool goodSpanN=(lumaEndN<0.0)!=lumaMLTZero;
-    bool goodSpanP=(lumaEndP<0.0)!=lumaMLTZero;
-    float spanLength=dstP+dstN;
-    bool directionN=dstN<dstP;
-    float dst=min(dstN,dstP);
-    bool goodSpan=directionN?goodSpanN:goodSpanP;
-    float subpixF=(-2.0*subpixC+3.0)*subpixC*subpixC;
-    float pixelOffset=0.5-dst/spanLength;
-    float pixelOffsetSubpix=max(goodSpan?pixelOffset:0.0,subpixF*subpixF*0.75);
-    float2 pos=posM;
-    if(horzSpan) pos.y+=pixelOffsetSubpix*lengthSign; else pos.x+=pixelOffsetSubpix*lengthSign;
-    return image.SampleLevel(bilinear,pos,0).rgb;
-}
-#endif
-float4 composite(float4 position : SV_Position) : SV_Target {
-#if FXAA
-    float4 pixel=image.Load(int3(int2(position.xy),0));
-    float3 rgb=fxaa(position.xy*rcp_target,pixel.rgb);
-#if BLOOM
-    rgb+=strength*tent(extra,position.xy*rcp_target,rcp_extra*0.5);
-#endif
-    return float4(rgb,pixel.a);
-#else
-    return float4(strength*tent(extra,position.xy*rcp_target,rcp_extra*0.5),0);
-#endif
-}
-)";
+constexpr auto &shader = host_shader_text::post_process; // Fase 4.8: the text is shared
 ComPtr<ID3DBlob> compile(const char *entry, const char *target, bool fxaa = false, bool bloom = false)
 {
     const D3D_SHADER_MACRO macros[]{{"FXAA", fxaa ? "1" : "0"}, {"BLOOM", bloom ? "1" : "0"}, {nullptr, nullptr}};
@@ -216,12 +98,6 @@ struct PassConstants
     float rcp_target[2], rcp_image[2], rcp_extra[2], strength, unused;
 };
 static_assert(sizeof(PassConstants) == 8 * sizeof(float));
-bool additive(const PolygonDeviceState &state) noexcept
-{
-    // D3D7 ALPHABLENDENABLE (27), SRCBLEND (19), DESTBLEND (20): ONE/ONE or SRCALPHA/ONE.
-    const auto &r = state.render;
-    return r[27] == 1u && r[20] == 2u && (r[19] == 2u || r[19] == 5u);
-}
 unsigned reduced(unsigned extent, unsigned factor) noexcept
 {
     return (std::max)(1u, (extent + factor - 1) / factor);
@@ -664,108 +540,12 @@ struct HostPostProcessD3D12::Impl
         bool light_region = false;
         for (const auto &segment : segments)
         {
-            const auto &frame = *segment.commands;
-            std::shared_ptr<CapturedPolygonFrame> out;
-            std::vector<const CapturedPolygonDraw *> sources; // NEW HOST (R33)
-            std::optional<PolygonDeviceState> current, emitted;
-            if (bloom)
-            {
-                current = *segment.initial;
-                emitted = *segment.initial;
-            }
-            bool dirty = true;
-            std::size_t next = 0;
-            const auto markers_before = [&](std::size_t index) {
-                for (; next < frame.gpu_insertions.size() && frame.gpu_insertions[next].before_command <= index; ++next)
-                {
-                    const auto marker = host_frame_phase::marker_of(frame.gpu_insertions[next]);
-                    if (!marker)
-                        continue;
-                    world_ends += *marker == Marker::world_end ? 1u : 0u;
-                    light_region = *marker == Marker::world_begin || *marker == Marker::screen_begin;
-                }
-            };
-            if (!bloom)
-            {
-                markers_before(frame.commands.size());
-                continue;
-            }
-            for (std::size_t index = 0; index < frame.commands.size(); ++index)
-            {
-                markers_before(index);
-                const auto &command = frame.commands[index];
-                if (const auto *render = std::get_if<CapturedRenderState>(&command))
-                {
-                    if (render->state < current->render.size())
-                        current->render[render->state] = render->value;
-                    dirty = true;
-                }
-                else if (const auto *stage = std::get_if<CapturedTextureStageState>(&command))
-                {
-                    if (stage->stage < 2 && stage->state < 32)
-                        current->stage[stage->stage][stage->state] = stage->value;
-                    dirty = true;
-                }
-                else if (const auto *bound = std::get_if<CapturedTexture>(&command))
-                {
-                    if (bound->stage < 2)
-                        current->texture[bound->stage] = bound->token;
-                    dirty = true;
-                }
-                else if (light_region && additive(*current))
-                {
-                    const auto &draw = std::get<CapturedPolygonDraw>(command);
-                    if (!out)
-                    {
-                        out = std::make_shared<CapturedPolygonFrame>();
-                        out->source_tick = frame.source_tick;
-                        out->resource_epoch = frame.resource_epoch;
-                    }
-                    if (dirty)
-                        emit_state(*out, *emitted, *current);
-                    dirty = false;
-                    out->commands.push_back(draw);
-                    sources.push_back(&draw);
-                    out->payload_bytes +=
-                        draw.vertices.size() * sizeof(draw.vertices[0]) + draw.indices.size() * sizeof(draw.indices[0]);
-                }
-            }
-            markers_before(frame.commands.size());
-            if (out)
-                streams.push_back({std::move(out), segment.initial, segment.textures, std::move(sources)});
+            auto lights = host_frame_phase::scan_phases(*segment.commands, *segment.initial, bloom, light_region,
+                                                        world_ends);
+            if (lights.frame)
+                streams.push_back({std::move(lights.frame), segment.initial, segment.textures, std::move(lights.sources)});
         }
         return world_ends;
-    }
-    static void emit_state(CapturedPolygonFrame &out, PolygonDeviceState &emitted, const PolygonDeviceState &current)
-    {
-        for (std::uint32_t state = 0; state < current.render.size(); ++state)
-        {
-            // ZWRITEENABLE (14) off: the re-drawn lights never change the frame's depth.
-            const auto wanted = state == 14 ? std::optional<std::uint32_t>(0u) : current.render[state];
-            if (wanted && emitted.render[state] != wanted)
-            {
-                out.commands.push_back(CapturedRenderState{state, *wanted});
-                emitted.render[state] = wanted;
-            }
-        }
-        for (std::uint32_t stage = 0; stage < 2; ++stage)
-        {
-            for (std::uint32_t state = 0; state < 32; ++state)
-            {
-                const auto &wanted = current.stage[stage][state];
-                if (wanted && emitted.stage[stage][state] != wanted)
-                {
-                    out.commands.push_back(CapturedTextureStageState{stage, state, *wanted});
-                    emitted.stage[stage][state] = wanted;
-                }
-            }
-            const auto &token = current.texture[stage];
-            if (token && emitted.texture[stage] != token)
-            {
-                out.commands.push_back(CapturedTexture{stage, *token});
-                emitted.texture[stage] = token;
-            }
-        }
     }
     void bind_passes(ID3D12GraphicsCommandList &command_list) const
     {

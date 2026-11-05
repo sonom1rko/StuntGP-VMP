@@ -9,7 +9,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "sgn/platform/win32_crt_compat.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <bit>

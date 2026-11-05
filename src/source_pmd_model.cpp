@@ -443,7 +443,7 @@ SourcePmdModelView SourcePmdModel::view() const
 std::filesystem::path SourcePmdFileSystem::path(std::string_view name) const
 {
     valid_name(name);
-    return root_ / "meshdata" / (std::string(name) + ".PMD");
+    return retail_model_path(root_, name);
 }
 std::uint32_t SourcePmdFileSystem::size(std::string_view name)
 {

@@ -7,6 +7,7 @@
 #include <string>
 #include <system_error>
 #include <vector>
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -14,12 +15,22 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "sgn/platform/win32_error.hpp"
+#include <cerrno>
+#include <climits>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace sgn
 {
 using namespace retail;
 namespace
 {
+#ifdef _WIN32
 void native_error(const char *what)
 {
     throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), what);
@@ -37,6 +48,26 @@ void no_reparse(const std::filesystem::path &path)
     if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
         throw std::runtime_error("persistence path is a reparse point");
 }
+#else
+// NEW HOST, porting macOS/Linux: POSIX form of the same host policy. A symbolic
+// link takes the place of a Win32 reparse point.
+[[noreturn]] void native_error(const char *what)
+{
+    throw std::system_error(errno, std::generic_category(), what);
+}
+void no_reparse(const std::filesystem::path &path)
+{
+    struct stat status;
+    if (::lstat(path.c_str(), &status) != 0)
+    {
+        if (errno == ENOENT || errno == ENOTDIR) // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+            return;
+        native_error("persistence path attributes");
+    }
+    if (S_ISLNK(status.st_mode))
+        throw std::runtime_error("persistence path is a reparse point");
+}
+#endif
 void no_reparse_chain(std::filesystem::path path)
 {
     for (;;)
@@ -48,6 +79,7 @@ void no_reparse_chain(std::filesystem::path path)
         path = parent;
     }
 }
+#ifdef _WIN32
 void replace_file(const std::filesystem::path &path, std::span<const std::uint8_t> bytes, std::uint64_t &sequence)
 {
     no_reparse(path.parent_path());
@@ -103,6 +135,84 @@ void replace_file(const std::filesystem::path &path, std::span<const std::uint8_
         throw;
     }
 }
+#else
+void replace_file(const std::filesystem::path &path, std::span<const std::uint8_t> bytes, std::uint64_t &sequence)
+{
+    no_reparse(path.parent_path());
+    no_reparse(path);
+    int handle = -1;
+    std::filesystem::path temporary;
+    for (unsigned attempt = 0; attempt < 256; ++attempt)
+    {
+        temporary = path.parent_path() / ("." + path.filename().string() + ".sgn." + std::to_string(::getpid()) + "." +
+                                          std::to_string(++sequence) + ".tmp");
+        handle = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666); // CREATE_NEW
+        if (handle != -1)
+            break;
+        if (errno != EEXIST)
+            native_error("create persistence temporary file");
+    }
+    if (handle == -1)
+        throw std::runtime_error("persistence temporary name exhaustion");
+    try
+    {
+        std::size_t offset{};
+        while (offset < bytes.size())
+        {
+            const auto wanted = std::min<std::size_t>(bytes.size() - offset, SSIZE_MAX);
+            const auto count = ::write(handle, bytes.data() + offset, wanted);
+            if (count < 0)
+            {
+                if (errno == EINTR)
+                    continue;
+                native_error("write persistence temporary file");
+            }
+            if (count == 0)
+                throw std::runtime_error("zero progress writing persistence file");
+            offset += static_cast<std::size_t>(count);
+        }
+#ifdef __APPLE__
+        if (::fcntl(handle, F_FULLFSYNC) == -1) // FlushFileBuffers: macOS fsync() stops at the drive cache
+#else
+        if (::fsync(handle) != 0)
+#endif
+            native_error("flush persistence temporary file");
+        const int closing = handle;
+        handle = -1;
+        if (::close(closing) != 0)
+            native_error("close persistence temporary file");
+        no_reparse(path.parent_path());
+        no_reparse(path);
+        // MoveFileExW refuses to replace a read-only file; rename() alone would replace it.
+        struct stat status;
+        if (::lstat(path.c_str(), &status) == 0 && (status.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) == 0)
+        {
+            errno = EACCES;
+            native_error("replace persistence file");
+        }
+        if (::rename(temporary.c_str(), path.c_str()) != 0)
+            native_error("replace persistence file");
+        // MOVEFILE_WRITE_THROUGH: the replacement is durable once its directory is flushed.
+        const int directory = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (directory == -1)
+            native_error("open persistence directory");
+        const int flushed = ::fsync(directory), flush_error = errno;
+        ::close(directory);
+        if (flushed != 0)
+        {
+            errno = flush_error;
+            native_error("flush persistence directory");
+        }
+    }
+    catch (...)
+    {
+        if (handle != -1)
+            ::close(handle);
+        ::unlink(temporary.c_str());
+        throw;
+    }
+}
+#endif
 } // namespace
 struct PersistenceFileService::Impl
 {
@@ -285,6 +395,7 @@ void PersistenceFileService::close(PersistenceFileHandle handle)
         replace_file(file.path, file.bytes, impl_->sequence);
     }
 }
+#ifdef _WIN32
 bool PersistenceFileService::source_setup_exists(std::uint32_t card)
 {
     const auto path = impl_->path({PersistenceFileKind::setup, card});
@@ -374,5 +485,89 @@ std::uint32_t PersistenceFileService::source_card_used_bytes(std::uint32_t card,
         report_os_error(GetLastError());
     return total; // source32-bit sum wraps; no recursion or filesystem free-space substitution
 }
+#else
+// NEW HOST, porting macOS/Linux: the same transports on POSIX. Errors reach the
+// source as the Win32 codes the Windows calls above report (sgn/platform/win32_error.hpp).
+namespace
+{
+bool file_not_directory(const std::filesystem::path &path) // GetFileAttributesW without DIRECTORY
+{
+    struct stat status;
+    return ::lstat(path.c_str(), &status) == 0 && !S_ISDIR(status.st_mode);
+}
+} // namespace
+bool PersistenceFileService::source_setup_exists(std::uint32_t card)
+{
+    return file_not_directory(impl_->path({PersistenceFileKind::setup, card}));
+}
+bool PersistenceFileService::source_replay_exists(std::uint32_t card, std::string_view name)
+{
+    return file_not_directory(impl_->replay_path(card, name));
+}
+std::vector<std::uint8_t> PersistenceFileService::source_replay_native_path(std::uint32_t card, std::string_view name)
+{
+    // errno is the host error word here; leave it as found, like the Win32 last error.
+    struct RestoreError
+    {
+        int value;
+        ~RestoreError()
+        {
+            errno = value;
+        }
+    } restore{errno};
+    const std::string path = impl_->replay_path(card, name).native();
+    if (path.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        std::find(path.begin(), path.end(), '\0') != path.end())
+        throw std::invalid_argument("private replay path leaves the bounded native string domain");
+    // POSIX file APIs take the native path bytes as they are: no code page, so no lossy round trip.
+    std::vector<std::uint8_t> result(path.begin(), path.end());
+    result.push_back(0);
+    return result;
+}
+std::uint32_t PersistenceFileService::source_create_card(std::uint32_t card,
+                                                         const std::function<void(std::uint32_t)> &report_os_error)
+{
+    const auto path = impl_->card_path(card);
+    if (::mkdir(path.c_str(), 0777) == 0)
+        return 0;
+    const auto error = platform::win32_error_from_errno(errno);
+    report_os_error(error);
+    return 8;
+}
+std::uint32_t PersistenceFileService::source_card_used_bytes(std::uint32_t card,
+                                                             const std::function<void(std::uint32_t)> &report_os_error)
+{
+    const auto directory = impl_->card_path(card);
+    struct stat status;
+    if (::lstat(directory.c_str(), &status) != 0 || !S_ISDIR(status.st_mode))
+        return 0xffffffffu;
+    DIR *const handle = ::opendir(directory.c_str());
+    if (!handle)
+    {
+        report_os_error(platform::win32_error_from_errno(errno));
+        return 0;
+    }
+    std::uint32_t total = 0;
+    for (;;)
+    {
+        errno = 0;
+        const dirent *const entry = ::readdir(handle);
+        if (!entry)
+        {
+            // FindNextFileW ends with ERROR_NO_MORE_FILES, which the source receives as well.
+            report_os_error(errno == 0 ? platform::win32_error_no_more_files : platform::win32_error_from_errno(errno));
+            break;
+        }
+        // "." and ".." are directories, skipped like FindFirstFileW's; a link reports size 0 there.
+        struct stat file;
+        if (::lstat((directory / entry->d_name).c_str(), &file) == 0 && !S_ISDIR(file.st_mode) &&
+            !S_ISLNK(file.st_mode))
+            total += static_cast<std::uint32_t>(file.st_size); // nFileSizeLow
+    }
+    if (::closedir(handle) != 0)
+        report_os_error(platform::win32_error_from_errno(errno));
+    return total; // source32-bit sum wraps; no recursion or filesystem free-space substitution
+}
+#endif
 
 } // namespace sgn

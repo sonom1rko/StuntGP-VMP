@@ -1,4 +1,16 @@
 #include "sgn/new_host_d3d12_application_surfaces.hpp"
+#if !defined(_WIN32)
+#include "sgn/platform/native_window.hpp"
+#endif
+#if !defined(_WIN32)
+namespace
+{
+bool IsIconic(HWND window) noexcept
+{
+    return sgn::platform::window_minimized(reinterpret_cast<std::uintptr_t>(window));
+}
+} // namespace
+#endif
 #include "sgn/retail_frontend_state.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/material_d3d12.hpp"
@@ -70,11 +82,16 @@ HWND NewHostD3D12ApplicationSurfaces::require_native_window() const
     require_owner();
     const auto current = native_.current();
     const auto window = reinterpret_cast<HWND>(current.window);
+#if defined(_WIN32)
     DWORD process{};
     if (!window || GetWindowThreadProcessId(window, &process) != GetCurrentThreadId() ||
         process != GetCurrentProcessId() || GetAncestor(window, GA_ROOT) != window ||
         static_cast<std::uintptr_t>(GetWindowLongPtrW(window, GWLP_HINSTANCE)) != current.instance)
         throw FormatError("native lifecycle operation requires the actual live local HWND/HINSTANCE");
+#else
+    if (!window || !sgn::platform::window_alive(current.window))
+        throw FormatError("native lifecycle operation requires the actual live local window");
+#endif
     if (gpu_ && gpu_->window != window)
         throw FormatError("D3D12 lifecycle HWND changed after GPU admission");
     return window;
@@ -141,10 +158,14 @@ NewHostSurfaceStatus NewHostD3D12ApplicationSurfaces::status() const
         return {NewHostSurfaceCondition::awaiting_window, std::nullopt, 0, 0};
     }
     const auto window = require_native_window();
+#if defined(_WIN32)
     RECT client{};
     if (!GetClientRect(window, &client))
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "D3D12 client extent");
     const auto width = client.right - client.left, height = client.bottom - client.top;
+#else
+    const auto [width, height] = sgn::platform::window_client_extent(reinterpret_cast<std::uintptr_t>(window));
+#endif
     if (width < 0 || height < 0)
         throw FormatError("D3D12 client extent is negative");
     const auto w = static_cast<unsigned>(width), h = static_cast<unsigned>(height);
@@ -239,10 +260,12 @@ void NewHostD3D12ApplicationSurfaces::window_mode(std::uint32_t requested)
             return; // 44E4BF..44E4C6
         mode_ = 1;  // 44E4D4 before native operations, also before GPU exists
         restore_pending_ = true;
+#if defined(_WIN32)
         (void)DrawMenuBar(require_native_window());
         // Reload App's HWND after each native child; a nested callback may
         // destroy it or record its exception. Never continue with an old HWND.
         (void)RedrawWindow(require_native_window(), nullptr, nullptr, 0x400u);
+#endif
         (void)require_native_window();
         frontend_.world().outer.source_word_612994 = 0; // 44E538 ->44E490
         return;

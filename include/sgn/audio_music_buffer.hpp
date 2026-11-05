@@ -2,7 +2,16 @@
 #include "sgn/retail_audio_driver.hpp"
 #include <type_traits>
 
+#if defined(_WIN32)
 struct IDirectSoundBuffer;
+#else
+// NEW PORT (Fase 3.3c): the software DirectSound buffer of include/sgn/platform/soft_dsound.hpp.
+namespace sgn::platform::dsound
+{
+struct IDirectSoundBuffer;
+}
+using IDirectSoundBuffer = sgn::platform::dsound::IDirectSoundBuffer;
+#endif
 
 namespace sgn::retail
 {

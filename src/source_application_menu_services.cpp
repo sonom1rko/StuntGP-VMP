@@ -4,7 +4,11 @@
 #include "sgn/source_script_path_formatter.hpp"
 #include "sgn/source_music_installed.hpp"
 #include "sgn/source_application_window_start_d3d12.hpp"
+#if defined(_WIN32)
 #include <Windows.h>
+#else
+#include "sgn/platform/win32_host.hpp"
+#endif
 
 namespace sgn::retail
 {

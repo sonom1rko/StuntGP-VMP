@@ -1,7 +1,11 @@
 #pragma once
 #include "sgn/source_application_shutdown.hpp"
 #include "sgn/window_input_owner.hpp"
+#if defined(_WIN32)
 #include <Windows.h>
+#else
+#include "sgn/platform/win32_handles.hpp"
+#endif
 #include <memory>
 namespace sgn
 {

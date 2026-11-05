@@ -1,4 +1,7 @@
 #include "sgn/retail_material_filesystem.hpp"
+#if !defined(_WIN32)
+#include "sgn/platform/host_path.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -110,6 +113,9 @@ std::optional<std::span<const std::uint8_t>> RetailMaterialFileSystem::archived(
 }
 std::filesystem::path RetailMaterialFileSystem::loose_path(std::string_view name) const
 {
+#if !defined(_WIN32)
+    return platform::host_path(root_, name); // NEW, porting macOS/Linux: names keep Windows' any-case match
+#else
     auto path = root_;
     std::size_t at = 0;
     while (at < name.size())
@@ -121,6 +127,7 @@ std::filesystem::path RetailMaterialFileSystem::loose_path(std::string_view name
         at = end + 1;
     }
     return path;
+#endif
 }
 std::uint32_t RetailMaterialFileSystem::source_file_size(const MaterialResourcePath &path)
 {

@@ -226,7 +226,7 @@ std::uint32_t MaterialD3D12::resource_primary_token(std::uint32_t slot) const
 // NEW HOST (R35) resident replacement versions (see material_d3d12.hpp).
 const PolygonGpuTexture *MaterialD3D12::find_resident(const PolygonTextureProfile &profile,
                                                       const retail::PreparedMaterialPixels &pixels,
-                                                      const ID3D12Resource *current) const
+                                                      const PolygonGpuResourceObject *current) const
 {
     for (const auto &texture : resident_)
         if (texture.profile == profile && texture.resource.Get() != current && texture.recovery &&
