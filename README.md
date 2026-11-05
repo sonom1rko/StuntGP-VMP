@@ -14,6 +14,12 @@ StuntGP Ported on MacOS (ARM64) and Linux (x86, ARM) using Metal Graphics API, a
 Dreiji: Original porter for the DirectX12 Port
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
+# Next Plans:
+- [ ] Full Documentation of the code.\
+- [ ] Translation of comments in the code.\
+- [ ] Code Optimization.\
+- [ ] Hand drawn upscaling of HUD, Buttons, Fonts.
+
 # FAQ:
 ### What happend to StuntGP-Unix?
 > StuntGP-Unix has been archived as a repository and will not be manteined by me. this method is much easier.
