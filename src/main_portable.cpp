@@ -268,7 +268,34 @@ class SourceMenuStartupFailure final : public retail::SourceDrawStartupFailure
     }
 };
 
-// The game root: SGN_GAME_ROOT, else the first folder at or above the executable with data/retail/wads.
+#if defined(__APPLE__)
+// Inside StuntGP.app the retail data is in Contents/Resources and the app must stay as signed, so the
+// game folder is Application Support: everything the game writes lands there, and a link in it leads to
+// the data, wherever the app has been moved. Empty when this program is not in an app.
+std::filesystem::path app_bundle_root()
+{
+    const auto program = platform::executable_path();
+    const auto data = program.parent_path().parent_path() / "Resources/data";
+    const char *home = std::getenv("HOME");
+    if (program.parent_path().filename() != "MacOS" || !home || !std::filesystem::exists(data / "retail/wads"))
+        return {};
+    // Vulkan: the app's own driver, not also one installed on this Mac.
+    const auto driver = program.parent_path().parent_path() / "Resources/vulkan/icd.d/MoltenVK_icd.json";
+    setenv("VK_DRIVER_FILES", driver.c_str(), 0);
+    const auto root = std::filesystem::path(home) / "Library/Application Support/StuntGP";
+    std::filesystem::create_directories(root);
+    const auto link = root / "data";
+    std::error_code ignored;
+    if (std::filesystem::read_symlink(link, ignored) != data)
+    {
+        std::filesystem::remove(link, ignored);
+        std::filesystem::create_directory_symlink(data, link);
+    }
+    return root;
+}
+#endif
+// The game root: SGN_GAME_ROOT, else the app's folder on macOS, else the first folder at or above the
+// executable with data/retail/wads.
 std::filesystem::path find_root()
 {
     if (const char *root = std::getenv("SGN_GAME_ROOT"))
@@ -277,6 +304,10 @@ std::filesystem::path find_root()
             throw std::runtime_error("data/retail/wads not found in SGN_GAME_ROOT");
         return root;
     }
+#if defined(__APPLE__)
+    if (auto root = app_bundle_root(); !root.empty())
+        return root;
+#endif
     auto path = platform::executable_path().parent_path();
     for (unsigned i = 0; i < 5; ++i)
     {

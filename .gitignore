@@ -5,6 +5,9 @@ out/
 .idea/
 .DS_Store
 
+# the macOS app holds the game data
+dist/
+
 # game data and what a run writes: they stay on each machine
 data/
 save/
