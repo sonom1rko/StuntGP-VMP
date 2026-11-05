@@ -42,38 +42,34 @@ Word initialize_credits_452940(FrontendState &f, Word page, SourceNavigationPage
     pages.page_event(f, retained, 22, 0);
     return 1;
 }
-constexpr Word port_credit_scale = 0x3f400000; // 0.75; the source's lines use 1.25
-constexpr double port_credit_spacing = 12.0;
-constexpr float port_credit_top = 438.0f; // the OK button ends at 432
+// NEW HOST: the source's sixteen lines (scale 1.25, 20 apart, from 80) and the three of the port all
+// between the title, which ends at 68, and the OK button, which starts at 401.
+constexpr Word credit_scale = 0x3f900000; // 1.125
+constexpr double credit_spacing = 17.0;
+constexpr float credit_top = 74.0f;
 void draw_credits_452ac0(FrontendState &f)
 {
-    // 438950 multiplies the supplied1.25 by PE literal46E49C (16.0).
-    // 452AD1 stores spacing without popping; all these fixed values are exact.
-    const double height = 1.25 * 16.0;
-    const float spacing = vehicle_f32(height);
-    float y = vehicle_f32((480.0 - height * 16.0) * 0.5);
+    float y = credit_top;
     for (Word id = 0x2b6; id < 0x2c6; ++id)
     {
         // Complete438BE0 path:441170 lookup then438990, layer12/list1/font4.
         // Use the actual loaded language owner, not a duplicate credits table.
         const auto text = frontend_language_text_441170(f.source.language_strings(), id);
         const auto bytes = resolve_frontend_language_text(f.source.language_strings(), text);
-        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, 0x3fa00000,
+        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, credit_scale,
                                    0xffffffff, 3, 0);
-        y = vehicle_f32(double(y) + double(spacing)); // 452B10..452B1D, after submission
+        y = vehicle_f32(double(y) + credit_spacing); // 452B10..452B1D, after submission
     }
-    // NEW HOST: who made this port, in the game's language, under the OK button, where the page is free:
-    // the source's lines do not move.
-    y = port_credit_top;
+    // NEW HOST: who made this port, in the game's language: the DirectX 12 port came first.
     const auto &language = host_graphics_menu::language_for_flag(f.source.source_word(0x5e37b8));
-    for (unsigned line = 0; line < 3; ++line)
+    for (const unsigned line : {2u, 0u, 1u})
     {
         std::array<std::uint8_t, 96> buffer;
         const auto bytes =
             host_graphics_menu::Latin1Text(buffer).append(host_graphics_menu::port_credit(language, line)).finish();
-        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, port_credit_scale,
+        queue_frontend_text_438990(f.source, 12, 1, 0x43a00000, std::bit_cast<Word>(y), 4, bytes, credit_scale,
                                    0xffffffff, 3, 0);
-        y = vehicle_f32(double(y) + port_credit_spacing);
+        y = vehicle_f32(double(y) + credit_spacing);
     }
 }
 } // namespace
