@@ -157,8 +157,15 @@ int main()
         require(discord.messages().size() == 2, "an unchanged activity is not sent again");
         presence.set(DiscordActivity{"Nei menu", ""});
         require(discord.wait_for(3) && has(discord.messages().at(2).json, R"("details":"Nei menu")"), "a new activity");
+        // Discord refuses a text field shorter than 2 characters: an empty one is left out.
+        require(!has(discord.messages().at(2).json, R"("state")"), "no empty state: " + discord.messages().at(2).json);
+        presence.set(DiscordActivity{"Nei menu", "x"});
+        require(discord.wait_for(4) && !has(discord.messages().at(3).json, R"("state")"), "no one-character state");
+        presence.set(DiscordActivity{"Nei menu", std::string(200, 'y')});
+        require(discord.wait_for(5) && has(discord.messages().at(4).json, "\"state\":\"" + std::string(128, 'y') + "\""),
+                "a long state stops at 128 characters");
         presence.set(std::nullopt);
-        require(discord.wait_for(4) && has(discord.messages().at(3).json, R"("activity":null)"), "off clears the profile");
+        require(discord.wait_for(6) && has(discord.messages().at(5).json, R"("activity":null)"), "off clears the profile");
     }
     // The shortest time between updates; the last value wins.
     {

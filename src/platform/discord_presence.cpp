@@ -168,8 +168,13 @@ struct DiscordPresence::Impl
                            "\",\"args\":{\"pid\":" + std::to_string(getpid()) + ",\"activity\":";
         if (!activity)
             return text + "null}}";
-        return text + "{\"details\":\"" + json_text(activity->details) + "\",\"state\":\"" +
-               json_text(activity->state) + "\",\"timestamps\":{\"start\":" + std::to_string(started_at) +
+        // A text field has 2 to 128 characters or is not there: Discord refuses the whole activity otherwise.
+        const auto field = [](const char *name, const std::string &value) {
+            return value.size() < 2 ? std::string{}
+                                    : "\"" + std::string(name) + "\":\"" + json_text(value.substr(0, 128)) + "\",";
+        };
+        return text + "{" + field("details", activity->details) + field("state", activity->state) +
+               "\"timestamps\":{\"start\":" + std::to_string(started_at) +
                "},\"assets\":{\"large_image\":\"logo\",\"large_text\":\"Stunt GP\"}}}}";
     }
     bool show(const std::optional<DiscordActivity> &activity)
@@ -185,6 +190,9 @@ struct DiscordPresence::Impl
             disconnect();
             return false;
         }
+        // Refused: nothing changes on the profile, and the reason is only in this answer.
+        if (answer.find("\"evt\":\"ERROR\"") != std::string::npos)
+            std::fprintf(stderr, "Discord refused the activity: %s\n", answer.c_str());
         shown = activity;
         return true;
     }
