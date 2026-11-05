@@ -25,6 +25,8 @@ section() { printf '\n===== %s =====\n' "$1"; }
   if command -v vulkaninfo >/dev/null; then vulkaninfo --summary 2>/dev/null | sed -n '/Devices/,$p'; else echo "vulkaninfo assente"; fi
   section "build"
   grep -E '^CMAKE_(BUILD_TYPE|CXX_COMPILER|CXX_FLAGS_RELEASE):' "$(dirname "$game")/CMakeCache.txt" 2>/dev/null
+  grep -q '^CMAKE_BUILD_TYPE:STRING=Release' "$(dirname "$game")/CMakeCache.txt" 2>/dev/null ||
+    echo "ATTENZIONE: non è una build Release, il gioco è molto più lento"
   section "impostazioni grafiche"
   cat settings/stuntgp-new-graphics.cfg 2>/dev/null
   cat detail.cfg 2>/dev/null

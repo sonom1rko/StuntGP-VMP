@@ -20,7 +20,11 @@ bool negative(float v) noexcept
 {
     return static_cast<std::int32_t>(bits_f32(v)) < 0;
 }
-// One plane: ((a * z) + (b * y)) + (c * x), stored as binary32.
+// One plane: ((a * z) + (b * y)) + (c * x), stored as binary32. Not inlined: with constant coefficients
+// an optimiser turns the multiplication by -1 into a sign flip, which also flips the sign of a NaN.
+#if defined(__GNUC__)
+[[gnu::noinline]]
+#endif
 float plane(std::uint32_t a, std::uint32_t b, std::uint32_t c, float x, float y, float z) noexcept
 {
     return round_f32(k(a) * double(z) + k(b) * double(y) + k(c) * double(x));

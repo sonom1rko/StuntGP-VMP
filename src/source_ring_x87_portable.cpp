@@ -19,6 +19,15 @@ constexpr std::uint64_t indefinite_bits = 0xfff8000000000000ull;
 constexpr std::uint64_t quiet_bit = 0x0008000000000000ull;
 const double indefinite = std::bit_cast<double>(indefinite_bits);
 
+// Not inlined: seeing the root, an optimiser drops the test for a negative before it, as both sides are a
+// NaN to it, and the host's own NaN does not have the sign of the indefinite.
+#if defined(__GNUC__)
+[[gnu::noinline]]
+#endif
+double root_of(double v) noexcept
+{
+    return std::sqrt(v);
+}
 [[noreturn]] void boundary() noexcept
 {
     std::abort(); // NEW: x87 state outside the model (see the header)
@@ -196,7 +205,7 @@ std::uint64_t ring_x87_op(RingX87Op code, std::uint64_t slot) noexcept
     case RingX87Op::sqrt: {
         require_nearest();
         const double v = read(0);
-        write(0, !present(0) ? indefinite : std::isnan(v) ? quiet(v) : v < 0.0 ? indefinite : std::sqrt(v));
+        write(0, !present(0) ? indefinite : std::isnan(v) ? quiet(v) : v < 0.0 ? indefinite : root_of(v));
         return slot;
     }
     case RingX87Op::chs: // sign only, also of a NaN; an empty register gives the indefinite

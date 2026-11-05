@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 project(StuntGPNew VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
+# Porting: a build without a type has no optimisation at all, which plays the game several times slower.
+get_property(sgn_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT WIN32 AND NOT sgn_multi_config AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  message(STATUS "No build type given: using Release")
+endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
