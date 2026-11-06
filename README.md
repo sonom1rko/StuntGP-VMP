@@ -14,6 +14,9 @@ StuntGP Ported on MacOS (ARM64) and Linux (x86, ARM) using Metal Graphics API, a
 Dreiji: Original porter for the DirectX12 Port\
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
+# Known Issues:
+Multiplayer mode crashes instantly.
+
 # Next Plans:
 - [ ] Full Documentation of the code.
 - [ ] Translation of comments in the code.
