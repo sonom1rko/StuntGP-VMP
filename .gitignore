@@ -9,6 +9,7 @@ out/
 dist/
 
 # game data and what a run writes: they stay on each machine
+evidence/
 data/
 save/
 settings/

@@ -25,6 +25,8 @@
 #include "sgn/source_credits_page.hpp"
 #include "sgn/source_bmp_splash_page.hpp"
 #include "sgn/source_control_configuration_pages.hpp"
+#include "sgn/source_multiplayer_mode.hpp"
+#include "sgn/source_multiplayer_pages.hpp"
 #include "sgn/source_language_page.hpp"
 #include "sgn/source_start_mode2.hpp"
 #include "sgn/source_selection_data.hpp"
@@ -114,6 +116,12 @@ Word SourceMainMenuChildren::create_other_page(FrontendState &f, Word key, Word 
         return create_frontend_audio_options_43e000(f, key, *this, *this);
     if (kind == 27)
         return create_frontend_save_page_43e000(f, key, *this, *this, save_);
+    if (kind == 20)
+        return create_frontend_tournament_page_43e000(f, key, *this, *this);
+    if (kind == 24)
+        return create_frontend_join_page_43e000(f, key);
+    if (kind == 33)
+        return create_frontend_standings_page_43e000(f, key, *this, *this);
     return required_.create_remaining_page(f, key, kind);
 }
 void SourceMainMenuChildren::close_other_page(FrontendState &f, Word page, Word callback)
@@ -126,6 +134,21 @@ void SourceMainMenuChildren::close_other_page(FrontendState &f, Word page, Word 
     if (callback == 0x4557f0)
     {
         destroy_frontend_control_page_4557f0(f, page);
+        return;
+    }
+    if (callback == 0x455d70)
+    {
+        destroy_frontend_tournament_page_455d70(f, page);
+        return;
+    }
+    if (callback == 0x4560b0)
+    {
+        destroy_frontend_join_page_4560b0(f, page);
+        return;
+    }
+    if (callback == 0x456910)
+    {
+        destroy_frontend_standings_page_456910(f, page);
         return;
     }
     if (callback == 0x45ab70)
@@ -262,6 +285,15 @@ void SourceMainMenuChildren::remaining_selection_page_event(FrontendState &f, Wo
     case 0x455800:
         (void)dispatch_frontend_control_page_455800(f, page, event, *this, music_, *this, *this, *this);
         return;
+    case 0x455d90:
+        (void)dispatch_frontend_tournament_page_455d90(f, page, event, *this, music_, *this, *this);
+        return;
+    case 0x4560c0:
+        (void)dispatch_frontend_join_page_4560c0(f, page, event, *this, music_, *this, *this, *this);
+        return;
+    case 0x456950:
+        (void)dispatch_frontend_standings_page_456950(f, page, event, *this, music_, *this, *this, *this);
+        return;
     case 0x4529e0:
         (void)dispatch_frontend_credits_page_4529e0(f, page, event, *this, music_, *this);
         return;
@@ -372,6 +404,16 @@ void SourceMainMenuChildren::run_mode(FrontendState &f, Word page, Word entry)
     if (entry == 0x44d740)
     {
         advance_frontend_time_trial_mode_44d740(f, *this, *this, music_);
+        return;
+    }
+    if (entry == 0x44d100)
+    {
+        advance_frontend_quick_race_mode_44d100(f, *this, *this, music_);
+        return;
+    }
+    if (entry == 0x44dd10)
+    {
+        advance_frontend_tournament_mode_44dd10(f, *this, *this, music_);
         return;
     }
     required_.run_remaining_mode(f, page, entry);

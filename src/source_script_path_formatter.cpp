@@ -534,7 +534,9 @@ std::uint32_t format_selection_numbers_46280c(const SourceBootConfigState &confi
 {
     if (call.entered)
         throw std::logic_error("selection format needs a fresh invocation frame");
-    if (return_site != 0x43d5be && return_site != 0x45d0fb && return_site != 0x44cefa)
+    // 43AB97/44E085: multiplayer "PLAYER %d" names into the selection rows.
+    if (return_site != 0x43d5be && return_site != 0x45d0fb && return_site != 0x44cefa && return_site != 0x43ab97 &&
+        return_site != 0x44e085)
         throw std::logic_error("unbound selection formatter callsite");
     call.format_cursor = 0;
     call.path_output = false;
@@ -599,6 +601,12 @@ std::uint32_t format_save_ui_46280c(const SourceBootConfigState &config, const S
     case 0x4595e8:
     case 0x4596d5:
     case 0x4596ec:
+    case 0x4566db: // PageJoin countdown %d
+    case 0x456d36:
+    case 0x456d57:
+    case 0x456e66:
+    case 0x456ea3:
+    case 0x456ee3: // PageStandings heading, player names, %d columns
         break; // Records rank, %03d, %07d
     default:
         throw std::logic_error("unbound save UI format callsite");

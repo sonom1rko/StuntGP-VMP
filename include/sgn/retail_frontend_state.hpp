@@ -126,6 +126,39 @@ struct FrontendSourceStorage
     // Existing QuickScore64-byte BSS text buffer: MenuText selection=-1
     // reaches its last DWORDs before the track rows. No QuickScore behavior added.
     std::array<std::uint32_t, 16> quick_score_text_6250f8{};
+    // Multiplayer QuickRace/Tournament PE rows, descriptors, callbacks and literals.
+    // Mutable: 4567E4 selects the result rows and 455F60 writes row labels.
+    // clang-format off: PE data 488618..48891F, 8 words per row
+    std::array<std::uint32_t, 194> multiplayer_page_data_488618{
+        0x00000000u,0xffc8c8ffu,0xffffffffu,0x00000018u,0x00000000u,0x00000001u,0x00000000u,0x00000000u,
+        0x00000001u,0xffc8c8ffu,0xffffffffu,0x00000293u,0x00000000u,0x00000002u,0x00000000u,0x00000000u,
+        0x00000002u,0xffc8c8ffu,0xffffffffu,0x00000295u,0x00000000u,0x00000002u,0x00000000u,0x00000000u,
+        0x00000003u,0xffc8c8ffu,0xffffffffu,0x00000297u,0x00000000u,0x00000002u,0x00000000u,0x00000000u,
+        0x00000004u,0xffc8c8ffu,0xffffffffu,0x0000029au,0x00000000u,0x00000002u,0x00000000u,0x00000000u,
+        0x00000005u,0xffc8c8ffu,0xffffffffu,0x0000029du,0x00000000u,0x00000002u,0x00000000u,0x00000000u,
+        0x00000006u,0xffc8c8ffu,0xffffffffu,0x000002a1u,0x00000000u,0x00000002u,0x00000000u,0x00000000u,
+        0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,
+        0x0000000bu,0x00000000u,0x00000000u,0x43a00000u,0x43700000u,0x3f800000u,0x00000002u,0x3fa00000u,
+        0x00000001u,0x000000fau,0x00488618u,0x00000000u,0x00455d70u,0x00455d90u,0x756e654du,0x74786554u,
+        0x00000000u,0x00000000u,0x004560b0u,0x004560c0u,0x00006425u,0x00000000u,0xffffffffu,0xffffffffu,
+        0xffffffffu,0x00000014u,0x00000000u,0x00000004u,0x00000000u,0x00000000u,0x00000000u,0xffc8c8ffu,
+        0xffffffffu,0x00000015u,0x00000000u,0x00000001u,0x00000000u,0x00000000u,0x00000001u,0xffc8c8ffu,
+        0xffffffffu,0x00000016u,0x00000000u,0x00000001u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,
+        0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x0000000bu,0x3f800000u,
+        0x00000000u,0x43ff0000u,0x43aa0000u,0x3f800000u,0x00000002u,0x3fa00000u,0x00000001u,0x00000064u,
+        0x00488770u,0x00000000u,0x00000000u,0xffc8c8ffu,0xffffffffu,0x00000018u,0x00000291u,0x00000001u,
+        0x00000000u,0x00000000u,0x00000001u,0xffc8c8ffu,0xffffffffu,0x00000019u,0x00000291u,0x00000001u,
+        0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,
+        0x00000000u,0x00000000u,0x00000000u,0xffc8c8ffu,0xffffffffu,0x00000017u,0x000002d9u,0x00000001u,
+        0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,0x00000000u,
+        0x00000000u,0x00000000u,0x0000000bu,0x00000000u,0x00000000u,0x43a00000u,0x43aa0000u,0x3f800000u,
+        0x00000002u,0x3fa00000u,0x00000001u,0x00000064u,0x00488820u,0x00000003u,0x00000005u,0x00000009u,
+        0x00456910u,0x00456950u,0x756e654du,0x74786554u,0x00000000u,0x756e654du,0x74786554u,0x00000000u,
+        0x00006425u,0x00006425u,
+    };
+    // clang-format on
+    // 64-byte BSS text buffer of the join countdown (4566D6), before QuickScore.
+    std::array<std::uint32_t, 16> join_countdown_text_6250b8{};
     // Used prefix: at most24 source candidates plus the32-byte sentinel.
     // Do not claim/reset the unreached remainder before625938.
     std::array<std::uint32_t, 200> record_track_rows_625138{};
@@ -623,6 +656,9 @@ struct FrontendSourceStorage
     // clang-format on
     // Actual mode4 input/result, separate from other race modes. Source stores
     // retain the fourth initials byte and any unmodified fields between calls.
+    // Mode6 QuickRace input (44D27F) and result (43AA6E) owners, PE-zero.
+    std::array<std::uint32_t, 16> quick_race_launch_61c008{}; // 61C008..61C047
+    std::array<std::uint32_t, 22> quick_race_result_61c048{}; // 61C048..61C09F
     std::array<std::uint32_t, 5> stunt_launch_61c0a0{}; // 61C0A0..61C0B3
     std::array<std::uint32_t, 2> stunt_result_61c0b8{}; // 61C0B8..61C0BF
     // Bounded original formatter destination up to existing61C1C0 owner.
@@ -635,6 +671,9 @@ struct FrontendSourceStorage
     std::array<std::uint32_t, 7> time_trial_launch_61c1d0{}; // 61C1D0..61C1EB
     std::array<std::uint32_t, 5> time_trial_result_61c1f0{}; // 61C1F0..61C203
     std::uint32_t time_trial_code_state_61c204{};            // sole PE-zero DWORD; no phase0 reset
+    // Mode7 Tournament input and result owners, PE-zero.
+    std::array<std::uint32_t, 52> tournament_launch_61c208{}; // 61C208..61C2D7
+    std::array<std::uint32_t, 32> tournament_result_61c2d8{}; // 61C2D8..61C357
     // Exact separate4-byte PE literals read by44D85D/44D89C, including NUL.
     std::array<std::uint32_t, 2> time_trial_codes_48642c{{0x00504753u, 0x00574f4eu}};
     // Launch+18 keeps source32 recording VA (normally5096C0 or0).

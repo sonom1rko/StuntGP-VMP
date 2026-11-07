@@ -91,6 +91,18 @@ std::span<std::uint8_t> FrontendSourceStorage::source_bytes(std::uint32_t addres
         return bytes(slot_text_627cd8).subspan(address - 0x627cd8, size);
     if (contains(0x489208, sizeof(text_splash_data_489208), address, size))
         return bytes(text_splash_data_489208).subspan(address - 0x489208, size);
+    if (contains(0x488618, sizeof(multiplayer_page_data_488618), address, size))
+        return bytes(multiplayer_page_data_488618).subspan(address - 0x488618, size);
+    if (contains(0x6250b8, sizeof(join_countdown_text_6250b8), address, size))
+        return bytes(join_countdown_text_6250b8).subspan(address - 0x6250b8, size);
+    if (contains(0x61c008, sizeof(quick_race_launch_61c008), address, size))
+        return bytes(quick_race_launch_61c008).subspan(address - 0x61c008, size);
+    if (contains(0x61c048, sizeof(quick_race_result_61c048), address, size))
+        return bytes(quick_race_result_61c048).subspan(address - 0x61c048, size);
+    if (contains(0x61c208, sizeof(tournament_launch_61c208), address, size))
+        return bytes(tournament_launch_61c208).subspan(address - 0x61c208, size);
+    if (contains(0x61c2d8, sizeof(tournament_result_61c2d8), address, size))
+        return bytes(tournament_result_61c2d8).subspan(address - 0x61c2d8, size);
     if (contains(0x61c0a0, sizeof(stunt_launch_61c0a0), address, size))
         return bytes(stunt_launch_61c0a0).subspan(address - 0x61c0a0, size);
     if (contains(0x61c0b8, sizeof(stunt_result_61c0b8), address, size))
@@ -320,6 +332,18 @@ std::uint32_t &FrontendSourceStorage::source_word(std::uint32_t address)
         return challenge_result_61b9c0[(address - 0x61b9c0) / 4];
     if (contains(0x489208, sizeof(text_splash_data_489208), address, 4))
         return text_splash_data_489208[(address - 0x489208) / 4];
+    if (contains(0x488618, sizeof(multiplayer_page_data_488618), address, 4))
+        return multiplayer_page_data_488618[(address - 0x488618) / 4];
+    if (contains(0x6250b8, sizeof(join_countdown_text_6250b8), address, 4))
+        return join_countdown_text_6250b8[(address - 0x6250b8) / 4];
+    if (contains(0x61c008, sizeof(quick_race_launch_61c008), address, 4))
+        return quick_race_launch_61c008[(address - 0x61c008) / 4];
+    if (contains(0x61c048, sizeof(quick_race_result_61c048), address, 4))
+        return quick_race_result_61c048[(address - 0x61c048) / 4];
+    if (contains(0x61c208, sizeof(tournament_launch_61c208), address, 4))
+        return tournament_launch_61c208[(address - 0x61c208) / 4];
+    if (contains(0x61c2d8, sizeof(tournament_result_61c2d8), address, 4))
+        return tournament_result_61c2d8[(address - 0x61c2d8) / 4];
     if (contains(0x61c0a0, sizeof(stunt_launch_61c0a0), address, 4))
         return stunt_launch_61c0a0[(address - 0x61c0a0) / 4];
     if (contains(0x61c0b8, sizeof(stunt_result_61c0b8), address, 4))

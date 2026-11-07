@@ -1,0 +1,555 @@
+#include "sgn/source_multiplayer_mode.hpp"
+#include "sgn/source_multiplayer_scores.hpp"
+#include "sgn/source_start_mode2.hpp"
+#include "sgn/source_title_page.hpp"
+#include "sgn/source_selection_data.hpp"
+#include "sgn/source_script_path_formatter.hpp"
+#include "sgn/retail_frontend_language.hpp"
+#include "sgn/retail_persistence.hpp"
+#include "sgn/race_session.hpp"
+#include "sgn/race_session_platform.hpp"
+#include "sgn/race_session_scene.hpp"
+#include <bit>
+
+namespace sgn::retail
+{
+namespace
+{
+using W = std::uint32_t;
+W read(FrontendState &f, W address)
+{
+    return persistence_word(f.source.source_bytes(address, 4), 0);
+}
+void put(FrontendState &f, W address, W value)
+{
+    persistence_word(f.source.source_bytes(address, 4), 0, value);
+}
+std::int32_t as_signed(W value)
+{
+    return std::bit_cast<std::int32_t>(value);
+}
+W signed_remainder(W value, W divisor, const char *what)
+{
+    // IDIV: a zero divisor is the original #DE fault, not a defined result.
+    if (divisor == 0)
+        throw FormatError(what);
+    return std::bit_cast<W>(as_signed(value) % as_signed(divisor));
+}
+// 44D4A0: random track from the 5E396C candidates into 5E39D4.
+void random_track_44d4a0(FrontendState &f)
+{
+    const auto draw = frontend_rand_463289(f) & 0xffu;
+    const auto index = signed_remainder(draw, read(f, 0x5e3968), "44D4AB track candidate count is zero");
+    put(f, 0x5e39d4, read(f, 0x5e396c + index * 4u));
+}
+// 44D420: one random available car per player into 5E3954.
+void random_cars_44d420(FrontendState &f)
+{
+    std::array<W, 64> cars{};
+    W count = 0;
+    for (W car = 1; car < 0x15u; ++car)
+        if (source_car_available_437230(f, car, read(f, 0x5e3790)) != 0 || read(f, 0x5df5d4) != 0)
+            cars[count++] = car;
+    for (W player = 0; as_signed(player) < as_signed(read(f, 0x5e379c)); ++player)
+    {
+        const auto draw = frontend_rand_463289(f) & 0xffu;
+        const auto index = signed_remainder(draw, count, "44D47D car candidate count is zero");
+        put(f, 0x5e3954 + player * 4u, cars[index]);
+    }
+}
+// 44D1B2 / 44DE04: every available track (43D0A0 is XOR EAX,EAX;RET and never
+// excludes one) into the 5E396C candidates and their count 5E3968.
+void track_candidates(FrontendState &f)
+{
+    put(f, 0x5e3968, 0);
+    for (W track = 1; track < 0x19u; ++track)
+    {
+        if (source_track_available_4371c0(f, track, read(f, 0x5e3790)) == 0 && read(f, 0x5df5d4) == 0)
+            continue;
+        put(f, 0x5e396c + read(f, 0x5e3968) * 4u, track);
+        put(f, 0x5e3968, read(f, 0x5e3968) + 1u);
+    }
+}
+// 44E430: lowest grid 1..6 not held by the first 61C2C8 tournament rows, else 0.
+W free_grid_44e430(FrontendState &f)
+{
+    std::array<bool, 7> used{};
+    const auto count = read(f, 0x61c2c8);
+    for (W row = 0; as_signed(row) < as_signed(count); ++row)
+    {
+        const auto grid = read(f, 0x61c20c + row * 0x20u);
+        if (as_signed(grid) > 0 && as_signed(grid) < 7)
+            used[grid] = true;
+    }
+    for (W grid = 1; grid < 7u; ++grid)
+        if (!used[grid])
+            return grid;
+    return 0;
+}
+// 44E350: AI rows up to six racers from the 434E90 CSV drivers of difficulty
+// 5DF644 (1..3; 0 adds none): name at +8 (unbounded STRCPY), model, livery, mode, skill.
+void add_opponents_44e350(FrontendState &f)
+{
+    const auto difficulty = read(f, 0x5df644) - 1u;
+    if (as_signed(difficulty) < 0)
+        return;
+    while (as_signed(read(f, 0x61c2c8)) < 6)
+    {
+        const auto variant = W(as_signed(frontend_rand_463289(f)) >> 8) & 3u;
+        const auto entry = 0x61c208u + read(f, 0x61c2c8) * 0x20u;
+        put(f, entry, 0);
+        put(f, entry + 4u, free_grid_44e430(f));
+        const auto row = (variant + difficulty * 4u) * 0x18u;
+        for (W i = 0;; ++i)
+        {
+            const auto byte = f.source.source_bytes(0x5fcde8u + row + i, 1)[0];
+            f.source.source_bytes(entry + 8u + i, 1)[0] = byte;
+            if (byte == 0)
+                break;
+        }
+        put(f, entry + 0x10u, read(f, 0x5fcdf0u + row));
+        put(f, entry + 0x14u, read(f, 0x5fcdf4u + row));
+        put(f, entry + 0x18u, read(f, 0x5fcdf8u + row));
+        put(f, entry + 0x1cu, read(f, 0x5fcdfcu + row));
+        put(f, 0x61c2c8, read(f, 0x61c2c8) + 1u);
+    }
+}
+void format_player_name(FrontendState &f, W player, std::span<std::uint8_t> output, W return_site)
+{
+    const auto platform = f.shared_platform();
+    const auto format = resolve_frontend_language_text(f.source.language_strings(),
+                                                       frontend_language_text_441170(f.source.language_strings(), 0x1f));
+    const std::array<W, 1> arguments{player};
+    SourceScriptPathCall call;
+    (void)format_selection_numbers_46280c(platform->state().boot_config, platform->source_application_literals(),
+                                          format, arguments, output, return_site, call);
+}
+} // namespace
+W frontend_rand_463289(FrontendState &f)
+{
+    auto &random = f.shared_platform()->state().random;
+    random.state = random.state * 0x343fdu + 0x269ec3u;
+    return (random.state >> 16) & 0x7fffu;
+}
+void prepare_frontend_multiplayer_race_43aa50(FrontendState &f, W roster, W result)
+{
+    f.shared_platform()->require_owner_thread();
+    f.source.race_return_selector = 6;                                 // 43AA5B
+    f.source.race_return_bindings[6].roster = f.source.source_bytes(roster, 0x40); // 5DF54C
+    const auto count = read(f, roster + 0x30u);
+    f.source.race_return_bindings[6].result = f.source.source_bytes(result, 0x58); // 5DF550
+    auto view = frontend_launch_world(f);
+    clear_frontend_race_selection(view); // 43D420 RET then 43A720
+    auto &world = f.world();
+    auto &options = world.options;
+    auto &launch = world.frontend_launch;
+    const auto track = read(f, roster + 0x34u);
+    options.render_b = 0;
+    options.split = 0;
+    options.start_delay = 4;
+    options.demo_override = 0;
+    const auto music = read(f, 0x5fcb78u + track * 24u), texture = read(f, 0x5fcb84u + track * 24u);
+    launch.track_index = track - 1u;
+    options.texture = texture;
+    options.music = music;
+    options.laps = read(f, roster + 0x38u);
+    options.game_type = 2;
+    options.race_mode = 1;
+    launch.prepared = 1;
+    options.record = 0x1c20;
+    options.record_f004 = 0x8ca0;
+    options.record_f008 = 0;
+    options.record_f00c = 0;
+    switch (count)
+    {
+    case 1:
+        options.split = 0;
+        break;
+    case 2:
+        options.split = 2;
+        break;
+    case 3:
+        options.split = 3;
+        break;
+    case 4:
+        options.split = 4;
+        break;
+    default:
+        return; // 43AB11 JA skips the rows and the final 43D420 RET
+    }
+    for (W player = 1; player - 1u < count; ++player)
+    {
+        const auto at = roster + (player - 1u) * 12u;
+        const auto grid = read(f, at + 8u) - 1u;
+        if (grid >= world.selection.size())
+            throw FormatError("43AB64 grid leaves the six source selection owners");
+        auto &selected = world.selection[grid];
+        bind_frontend_race_input(launch, read(f, at), grid, player); // 43A760, EBX player number
+        const std::span<std::uint8_t> name{reinterpret_cast<std::uint8_t *>(selected.name.data()),
+                                           selected.name.size()}; // 60D78C row +10
+        format_player_name(f, player, name, 0x43ab97);
+        selected.kind = 2;
+        selected.control = 0;
+        if (player == 1)
+            world.trial_selection.split_selection = grid; // 60D754
+        else
+            world.other_selected_vehicles[player - 2u] = grid; // 60D758..
+        prepare_frontend_stock_configuration_43a430(f, selected, read(f, at + 4u), 8);
+    }
+    // 43ABD8 -> 43D420 is literal RET.
+}
+void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactoryServices &factory,
+                                             SourceNavigationPageServices &pages, CampaignScoreMusic &music)
+{
+    f.shared_platform()->require_owner_thread();
+    auto push = [&](W key, W kind) { (void)push_frontend_page_43dfa0(f, key, kind, factory, pages, music); };
+    switch (read(f, 0x5e3794))
+    {
+    case 0: // 44D11C
+        put(f, 0x5e3954, 0);
+        put(f, 0x5e3798, 0);
+        put(f, 0x5e3958, 0);
+        put(f, 0x5e379c, 0);
+        put(f, 0x5e395c, 0);
+        put(f, 0x5fd040, 0);
+        put(f, 0x5e3960, 0);
+        for (W player = 1; player <= 4u; ++player)
+        {
+            put(f, 0x5fcff0u + (player - 1u) * 8u, 0);
+            put(f, 0x5fcff4u + (player - 1u) * 8u, player);
+        }
+        put(f, 0x5e3794, 1);
+        return;
+    case 1: // 44D16E: Join24
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        push(0x18, 0x18);
+        put(f, 0x5e3794, 2);
+        return;
+    case 2: // 44D196
+        if (read(f, 0x5e3c08) != 0)
+        {
+            put(f, 0x5e3794, 7);
+            return;
+        }
+        track_candidates(f);
+        random_track_44d4a0(f);
+        put(f, 0x5ff4a0, read(f, 0x5e3c0c + read(f, 0x5e3798) * 4u));
+        push(0x1a, 0xb);
+        put(f, 0x5e3794, 3);
+        return;
+    case 3: { // 44D23C
+        random_cars_44d420(f);
+        if (read(f, 0x5e3964) != 0)
+        {
+            put(f, 0x5e3794, as_signed(read(f, 0x5fd040)) <= 0 ? 1u : 5u);
+            return;
+        }
+        put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
+        const auto players = read(f, 0x5e379c);
+        put(f, 0x61c038, players);
+        for (W i = 0; as_signed(i) < as_signed(players); ++i)
+        {
+            put(f, 0x61c008 + i * 12u, read(f, 0x5e3c0c + i * 4u));
+            put(f, 0x61c00c + i * 12u, read(f, 0x5e3954 + i * 4u));
+            put(f, 0x61c010 + i * 12u, read(f, 0x5fcff4 + i * 8u));
+        }
+        put(f, 0x61c03c, read(f, 0x5e39d4));
+        put(f, 0x61c040, read(f, 0x5e39d8));
+        prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
+        put(f, 0x5e3794, 4);
+        push(0, 0x19);
+        return;
+    }
+    case 4: // 44D2F9
+        if (read(f, 0x61c048) != 0)
+        {
+            put(f, 0x5e3794, 7);
+            return;
+        }
+        award_frontend_quick_race_points_44d315(f.source);
+        rank_frontend_multiplayer_scores_44d030(f.source);
+        put(f, 0x5e3794, 5);
+        return;
+    case 5: // 44D374: Results33
+        push(0x1b, 0x21);
+        put(f, 0x5e3794, 6);
+        return;
+    case 6: // 44D394
+        if (read(f, 0x5fcfec) == 1)
+        {
+            put(f, 0x5e3794, 2);
+            random_track_44d4a0(f);
+        }
+        else if (read(f, 0x5fcfec) == 2)
+            put(f, 0x5e3794, 7);
+        return;
+    case 7: // 44D3C6
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        request_frontend_save_page_43d500(f, 0, factory, pages, music);
+        put(f, 0x5e3794, 8);
+        return;
+    case 8: // 44D3E9
+        (void)pop_frontend_page_43eef0(f, pages, music);
+        return;
+    default:
+        return;
+    }
+}
+void prepare_frontend_tournament_race_43ac00(FrontendState &f, W roster, W result)
+{
+    f.shared_platform()->require_owner_thread();
+    f.source.race_return_selector = 7;                                              // 43AC0B
+    f.source.race_return_bindings[7].roster = f.source.source_bytes(roster, 0xd0); // 5DF554
+    const auto count = read(f, roster + 0xc0u);
+    f.source.race_return_bindings[7].result = f.source.source_bytes(result, 0x80); // 5DF558
+    auto view = frontend_launch_world(f);
+    clear_frontend_race_selection(view); // 43D420 RET then 43A720
+    auto &world = f.world();
+    auto &options = world.options;
+    auto &launch = world.frontend_launch;
+    const auto track = read(f, roster + 0xc8u);
+    options.render_b = 0;
+    options.split = 0;
+    options.demo_override = 0;
+    options.record = 0x1c20;
+    const auto music = read(f, 0x5fcb78u + track * 24u), texture = read(f, 0x5fcb84u + track * 24u);
+    options.texture = texture;
+    launch.track_index = track - 1u;
+    options.race_mode = 1;
+    launch.prepared = 1;
+    options.music = music;
+    options.laps = read(f, roster + 0xccu);
+    options.game_type = 2;
+    options.start_delay = 4;
+    options.record_f004 = 0x8ca0;
+    options.record_f008 = 0;
+    options.record_f00c = 0;
+    switch (read(f, roster + 0xc4u)) // human players
+    {
+    case 1:
+        options.split = 0;
+        break;
+    case 2:
+        options.split = 2;
+        break;
+    case 3:
+        options.split = 3;
+        break;
+    case 4:
+        options.split = 4;
+        break;
+    default:
+        return; // 43ACCD JA skips the rows and the final 43D420 RET
+    }
+    for (W row = 0; as_signed(row) < as_signed(count); ++row)
+    {
+        const auto at = roster + row * 0x20u;
+        const auto grid = read(f, at + 4u) - 1u;
+        if (grid >= world.selection.size())
+            throw FormatError("43AD1F grid leaves the six source selection owners");
+        auto &selected = world.selection[grid];
+        // 43AD3A STRCPY of the row name into the selection row +10.
+        for (std::size_t i = 0;; ++i)
+        {
+            if (i >= selected.name.size())
+                throw FormatError("43AD56 tournament name leaves its selection owner");
+            const auto byte = f.source.source_bytes(at + 8u + W(i), 1)[0];
+            selected.name[i] = static_cast<char>(byte);
+            if (byte == 0)
+                break;
+        }
+        selected.kind = 2;
+        if (read(f, at) != 0)
+        {
+            selected.control = 0;
+            bind_frontend_race_input(launch, read(f, at), grid, row + 1u); // 43A760
+            if (row == 0)
+                world.trial_selection.split_selection = grid; // 60D754
+            else if (row - 1u < world.other_selected_vehicles.size())
+                world.other_selected_vehicles[row - 1u] = grid; // 60D758..
+            else
+                throw FormatError("43AD85 human row leaves the four split selection words");
+            prepare_frontend_stock_configuration_43a430(f, selected, read(f, at + 0x10u), 0);
+        }
+        else
+        {
+            selected.control = 1;
+            selected.ai_skill = read(f, at + 0x1cu);
+            selected.ai_mode = read(f, at + 0x18u);
+            prepare_frontend_stock_configuration_43a430(f, selected, read(f, at + 0x10u), read(f, at + 0x14u));
+        }
+    }
+    // 43ADD6 -> 43D420 is literal RET.
+}
+void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactoryServices &factory,
+                                             SourceNavigationPageServices &pages, CampaignScoreMusic &music)
+{
+    f.shared_platform()->require_owner_thread();
+    auto push = [&](W key, W kind) { (void)push_frontend_page_43dfa0(f, key, kind, factory, pages, music); };
+    const auto first_or_results = [&] { return as_signed(read(f, 0x5fd040)) <= 0 ? 2u : 9u; };
+    switch (read(f, 0x5e3794))
+    {
+    case 0: // 44DD2C: TournamentSettings20
+        put(f, 0x5e3954, 0);
+        put(f, 0x5e3798, 0);
+        put(f, 0x5e3958, 0);
+        put(f, 0x5e379c, 0);
+        put(f, 0x5e395c, 0);
+        put(f, 0x5fd040, 0);
+        put(f, 0x5e3960, 0);
+        put(f, 0x5e3964, 0);
+        put(f, 0x5e38f4, 0);
+        for (W player = 1; player <= 4u; ++player)
+        {
+            put(f, 0x5fcff0u + (player - 1u) * 8u, 0);
+            put(f, 0x5fcff4u + (player - 1u) * 8u, player);
+        }
+        push(0x1c, 0x14);
+        put(f, 0x5e3794, 1);
+        return;
+    case 1: // 44DD99: settings left with ESC end the mode
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        put(f, 0x5e3794, read(f, 0x5fd044) != 0 ? 0xbu : 2u);
+        return;
+    case 2: // 44DDC1: Join24
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        push(0x1d, 0x18);
+        put(f, 0x5e3794, 3);
+        return;
+    case 3: // 44DDEC
+        if (read(f, 0x5e3c08) != 0)
+        {
+            put(f, 0x5e3794, 0);
+            return;
+        }
+        track_candidates(f);
+        random_track_44d4a0(f); // 44E330 is the same body
+        put(f, 0x5e3794, 4);
+        return;
+    case 4: // 44DE6D: Car10 for each player, or random cars
+        put(f, 0x5e38f4, 0);
+        if (read(f, 0x5df634) == 1)
+        {
+            put(f, 0x5e38f8, 0);
+            for (W car = 1; car < 0x15u; ++car)
+            {
+                if (source_car_available_437230(f, car, read(f, 0x5e3790)) == 0 && read(f, 0x5df5d4) == 0)
+                    continue;
+                put(f, 0x5e38fc + read(f, 0x5e38f8) * 4u, car);
+                put(f, 0x5e38f8, read(f, 0x5e38f8) + 1u);
+            }
+            put(f, 0x5ff4a0, read(f, 0x5e3c0c + read(f, 0x5e3798) * 4u));
+            push(0x1e, 0xa);
+            put(f, 0x5e3794, 5);
+            return;
+        }
+        random_cars_44d420(f); // 44E2B0 is the same body
+        put(f, 0x5e3794, 6);
+        return;
+    case 5: // 44DF07
+        if (read(f, 0x5e38f4) != 0)
+        {
+            if (as_signed(read(f, 0x5e3798)) > 0)
+            {
+                put(f, 0x5e3798, read(f, 0x5e3798) - 1u);
+                put(f, 0x5e3794, 4);
+                return;
+            }
+            put(f, 0x5e3794, first_or_results());
+            return;
+        }
+        put(f, 0x5e3798, read(f, 0x5e3798) + 1u);
+        if (as_signed(read(f, 0x5e3798)) < as_signed(read(f, 0x5e379c)))
+        {
+            put(f, 0x5e3794, 4);
+            return;
+        }
+        put(f, 0x5e3798, 0);
+        put(f, 0x5e3794, 6);
+        return;
+    case 6: // 44DF8D: Track11 when the track is chosen
+        put(f, 0x5e3964, 0);
+        if (read(f, 0x5df638) == 1)
+        {
+            put(f, 0x5ff4a0, read(f, 0x5e3c0c));
+            push(0x1f, 0xb);
+        }
+        put(f, 0x5e3794, 7);
+        return;
+    case 7: { // 44DFCC
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        if (read(f, 0x5e3964) != 0)
+        {
+            if (read(f, 0x5df634) == 0)
+            {
+                put(f, 0x5e3794, first_or_results());
+                return;
+            }
+            put(f, 0x5e3798, read(f, 0x5e379c) - 1u);
+            put(f, 0x5e3794, 4);
+            return;
+        }
+        put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
+        const auto players = read(f, 0x5e379c);
+        put(f, 0x61c2cc, players);
+        put(f, 0x61c2c8, players);
+        for (W i = 0; as_signed(i) < as_signed(players); ++i)
+        {
+            const auto entry = 0x61c208u + i * 0x20u;
+            put(f, entry, read(f, 0x5e3c0c + i * 4u));
+            put(f, entry + 4u, read(f, 0x5fcff4 + i * 8u));
+            // 44E080: name into +8; the 24 bytes up to the row end are its owner.
+            format_player_name(f, i + 1u, f.source.source_bytes(entry + 8u, 0x18), 0x44e085);
+            put(f, entry + 0x10u, read(f, 0x5e3954 + i * 4u));
+            put(f, entry + 0x14u, 0);
+            put(f, entry + 0x18u, 0);
+            put(f, entry + 0x1cu, 0);
+        }
+        add_opponents_44e350(f);
+        put(f, 0x61c2d0, read(f, 0x5e39d4));
+        const auto length = read(f, 0x5df63c);
+        put(f, 0x61c2d4, length == 1 ? 5u : length == 2 ? 9u : 3u);
+        prepare_frontend_tournament_race_43ac00(f, 0x61c208, 0x61c2d8);
+        put(f, 0x5e3794, 8);
+        push(0, 0x19);
+        return;
+    }
+    case 8: // 44E122
+        if (read(f, 0x61c2d8) != 0)
+        {
+            put(f, 0x5e3794, 0xb);
+            return;
+        }
+        award_frontend_tournament_points_44e13c(f.source);
+        put(f, 0x5e3794, 9);
+        return;
+    case 9: // 44E1C6: Standings33
+        put(f, 0x5e3798, 0);
+        rank_frontend_multiplayer_scores_44d030(f.source);
+        put(f, 0x5ff4a0, read(f, 0x5e3c0c + read(f, 0x5e3798) * 4u));
+        push(0x20, 0x21);
+        put(f, 0x5e3794, 0xa);
+        return;
+    case 10: // 44E207
+        if (read(f, 0x5fcfec) == 1)
+        {
+            put(f, 0x5e3794, 4);
+            put(f, 0x5e3798, 0);
+            random_track_44d4a0(f);
+        }
+        else if (read(f, 0x5fcfec) == 2)
+            put(f, 0x5e3794, 0xb);
+        return;
+    case 11: // 44E243
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        request_frontend_save_page_43d500(f, 0, factory, pages, music);
+        put(f, 0x5e3794, 0xc);
+        return;
+    case 12: // 44E266
+        (void)pop_frontend_page_43eef0(f, pages, music);
+        return;
+    default:
+        return;
+    }
+}
+} // namespace sgn::retail
