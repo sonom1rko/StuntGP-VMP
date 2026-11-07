@@ -138,8 +138,10 @@ void digital_brake(const VehicleParameters &p, VehicleState &s)
     s.control_flags[3] = 0;
     if ((s.gear == 0 ? s.input.throttle : s.input.brake) != 0)
     {
-        const double force =
-            -(double(p.digital_brake.at(static_cast<std::size_t>(s.brake_ramp))) * p.brake_acceleration);
+        // PORT-FIX-017: the start countdown (412780) raises brake_ramp by 6 a tick with no limit, and the
+        // clamp below comes only after the first read: the original read past the 128 entries here.
+        const auto entry = static_cast<std::size_t>(std::clamp(s.brake_ramp, 0, 127));
+        const double force = -(double(p.digital_brake[entry]) * p.brake_acceleration);
         s.control_flags[3] = 1;
         s.brake_ramp += 6;
         if (s.input.rear_lock != 0)

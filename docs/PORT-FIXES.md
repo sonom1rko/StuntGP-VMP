@@ -109,6 +109,12 @@ This only shows on tracks with geometry above the start: Snakestorm (`TRACK22`) 
 
 NEW does not change the source stream: the captured commands and vertices remain bit for bit. As in PORT-FIX-012, only in the drawing of these lists is every triangle that touches a vertex with RHW ≤ 0 replaced with a zero-area triangle. Every other kind of draw keeps the hard requirement. Code: `check_polygon_draw_payload` in `src/polygon_plan.cpp`, `write_polygon_geometry` in `include/sgn/polygon_plan.hpp`, shared by every backend.
 
+## PORT-FIX-017: digital brake past the end of its curve after the start (412780 → 40CC90)
+
+During the start countdown `412780` adds 6 to each active car's brake ramp (`+229C`) on every tick while the count is above 60, with no limit. `40CC90` clamps the ramp to 127 only after it has read the 128-entry `DigitalBrakeInputEnv` curve with it. The first brake on the ground after the start (or throttle in reverse gear) therefore reads far past the curve, as long as the ramp has not yet fallen below 128: it falls by 40 per tick while not braking. The original took whatever float lay there. NEW's bounds check stopped the game with `array::at`, which players hit with a controller a few seconds into a race.
+
+Fix: that one read takes the last entry of the curve (index clamped to 0..127), the value `40CC90` uses from the next brake on. The ramp itself, the countdown and every read inside the curve are unchanged. Code: `digital_brake` in `src/vehicle.cpp`; test: `tests/vehicle_brake_ramp_tests.cpp`.
+
 ## Note R21 (a NEW bug, not a fix of the original): vehicle particle emitters
 
 The game world's vehicle loop (`418922..41893B`, replay `41899D..4189B6`) called older `contact::effects` adapters, which stopped the game when dividing by a zero `surface_rolling` ("tire particle rolling divisor outside finite nonzero domain"). The original performs an ordinary IEEE division on the x87 here. The source translations from R17 (`src/source_vehicle_particles.cpp`: `416A80`, `415880`, `417CA0`, `416F30`, `417800`, `4173E0`) are now called through `VehicleParticleStage` (`src/source_native_vehicle_update.cpp`), in the original order. These translations reproduce the polarity of the x87 comparisons, unordered operands and division as the original does.
