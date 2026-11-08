@@ -39,6 +39,11 @@ std::uint32_t initialize_frontend_language_catalog(FrontendLanguageCatalogViews,
 // It preserves a borrowed name pointer across later table changes, not a copy.
 // The tag alone denotes the existing empty sentinel at source6087A4.
 inline constexpr std::uint32_t frontend_catalog_text_tag = 0x80000000u;
+// NEW (host texts, not in the 2001 game): text IDs frontend_host_text_first..+15
+// resolve to 64-byte NUL-terminated Latin-1 slots the host writes (LAN menu).
+inline constexpr std::uint32_t frontend_host_text_tag = 0x40000000u;
+inline constexpr std::uint32_t frontend_host_text_first = 0x8000u, frontend_host_text_count = 16u,
+                               frontend_host_text_bytes = 64u;
 struct FrontendLanguageTextIdentity
 {
     std::uint32_t value{};
@@ -53,6 +58,7 @@ struct FrontendLanguageStrings
     std::span<const std::uint32_t> language_names{};
     std::span<const std::uint8_t> catalog{};
     std::span<const std::uint8_t> empty_sentinel{};
+    std::span<const std::uint8_t> host_text{}; // NEW: frontend_host_text_count slots
 };
 // Full441170. Bounds checks are a new host rejection of invalid source reads.
 FrontendLanguageTextIdentity frontend_language_text_441170(FrontendLanguageStrings, std::uint32_t id);

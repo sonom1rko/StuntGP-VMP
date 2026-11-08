@@ -31,6 +31,14 @@ std::span<std::uint8_t> language_tail(FrontendState &f, FrontendLanguageTextIden
             throw FormatError("frontend text name leaves its catalog owner");
         return f.source.source_bytes(0x5e37b8u + offset, bytes - offset);
     }
+    if ((id.value & frontend_host_text_tag) != 0)
+    {
+        // NEW (host texts): one 64-byte slot of FrontendSourceStorage::host_texts.
+        const auto slot = std::size_t(id.value & ~frontend_host_text_tag) * frontend_host_text_bytes;
+        if (slot + frontend_host_text_bytes > f.source.host_texts.size())
+            throw FormatError("frontend host text leaves its owner");
+        return std::span{f.source.host_texts}.subspan(slot, frontend_host_text_bytes);
+    }
     if (id.value == 0 || id.value > f.source.language_arena.size())
         throw FormatError("frontend text dereferences null or foreign language identity");
     return std::span{f.source.language_arena}.subspan(id.value - 1);

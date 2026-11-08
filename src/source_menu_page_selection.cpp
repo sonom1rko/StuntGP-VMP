@@ -178,6 +178,8 @@ std::uint32_t SourceMenuPageSelectionChildren::create_page_43e000(FrontendState 
         return create_frontend_start_page_43e000(frontend, key, *this);
     if (kind == 36)
         return create_frontend_game_loop_page_43e000(frontend, key);
+    if (kind == 0x7e01u)
+        return create_other_page(frontend, key, kind); // NEW (LAN): waiting page, outside the source factory
     if (kind - 1u >= 40u)
         return 0; // 43E00B unsigned factory guard
     return create_other_page(frontend, key, kind);

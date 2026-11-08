@@ -4,6 +4,8 @@
 #include "sgn/source_frontend_packed_word.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/frontend_page_words.hpp"
+#include "sgn/source_lan_menu.hpp"
+#include "sgn/lan_session.hpp"
 
 namespace sgn::retail
 {
@@ -53,6 +55,7 @@ std::uint32_t create_frontend_multi_page_43e000(FrontendState &f, Word music_key
     set_page_word(f, page, 16, event);
     set_page_word(f, page, 0, 0x4796ac);
     set_page_word(f, page, 8, 0);
+    prepare_lan_multi_rows(f); // NEW (LAN): four rows, the local ones need two controllers here
     if (initialize_frontend_multi_page_454220(f, page, pages, calls) == 0)
     {
         release_frontend_page_object_43d4c0(page_pool(f), page);
@@ -80,13 +83,11 @@ std::uint32_t dispatch_frontend_multi_page_4542c0(FrontendState &f, Word page, W
     switch (event)
     {
     case 1:
-        if (count_frontend_players_437100(f) < 2u)
-        { // 454397 tail456000 ->437100
-            pages.feedback_440880(f, 2);
-            (void)pop_frontend_page_43eef0(f, pages, music);
-        }
+        // NEW (LAN): the original 454397 left this page with fewer than two
+        // controllers; the LAN rows need one, the local rows stay unselectable.
         break;
     case 3:
+        refresh_lan_texts(f);               // NEW (LAN): rows in the current language
         calls.background_4392b0(f, 188, 0); // 4543BE, BEFORE child is reread
         [[fallthrough]];
     case 2:
@@ -98,10 +99,22 @@ std::uint32_t dispatch_frontend_multi_page_4542c0(FrontendState &f, Word page, W
     case 16: {
         calls.feedback_440890(f, event); // 45431C; no child event16 in source
         const auto selected = calls.menu_text_event(f, page_word(f, page, 0x14), 26, 0);
-        if (selected == 0 || selected == 1)
+        if ((selected == 0 || selected == 1) && count_frontend_players_437100(f) >= 2u)
         {
+            lan::session().stop();
             f.source.source_word(0x5e3794) = 0;
             f.source.source_word(0x5e3790) = selected == 0 ? 6u : 7u;
+            (void)push_frontend_page_43dfa0(f, 0, 36, factory, pages, music);
+        }
+        else if (selected == 2 || selected == 3)
+        {
+            // NEW (LAN): a two-PC QUICK RACE, this PC hosting or joining.
+            if (selected == 2)
+                lan::session().start_host();
+            else
+                lan::session().start_client();
+            f.source.source_word(0x5e3794) = 0;
+            f.source.source_word(0x5e3790) = 6;
             (void)push_frontend_page_43dfa0(f, 0, 36, factory, pages, music);
         }
         break;

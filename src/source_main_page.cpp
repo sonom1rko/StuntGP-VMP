@@ -175,7 +175,10 @@ void refresh_frontend_main_page_4531a0(FrontendState &f)
 {
     const auto count = count_frontend_players_437100(f);
     const auto rows = word(f, 0x487c10);
-    f.source.source_word(rows + 0x20u) = count < 2 ? 0xffffffffu : 1u;
+    // NEW (LAN): the original 4531A0 disabled MULTIPLAYER below two
+    // controllers; LAN races need one, so the row stays selectable.
+    (void)count;
+    f.source.source_word(rows + 0x20u) = 1u;
 }
 std::uint32_t create_frontend_main_page_43e000(FrontendState &f, std::uint32_t key, SourceNavigationPageServices &calls)
 {

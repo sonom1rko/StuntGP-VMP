@@ -1,5 +1,7 @@
 #include "sgn/source_multiplayer_mode.hpp"
 #include "sgn/source_multiplayer_scores.hpp"
+#include "sgn/source_lan_menu.hpp"
+#include "sgn/lan_session.hpp"
 #include "sgn/source_start_mode2.hpp"
 #include "sgn/source_title_page.hpp"
 #include "sgn/source_selection_data.hpp"
@@ -114,6 +116,90 @@ void add_opponents_44e350(FrontendState &f)
         put(f, 0x61c2c8, read(f, 0x61c2c8) + 1u);
     }
 }
+// NEW (LAN): the two roster rows' vehicles (grid - 1).
+std::array<unsigned, 2> lan_vehicles(FrontendState &f)
+{
+    return {read(f, 0x61c010) - 1u, read(f, 0x61c01c) - 1u};
+}
+// NEW (LAN): the joining PC. It shows the waiting page until the host launches
+// a race, takes the host's roster with the two players' physical slots swapped
+// for its own, races, then shows the same standings.
+void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, SourceNavigationPageServices &pages,
+                        CampaignScoreMusic &music)
+{
+    auto &lan = lan::session();
+    auto push = [&](W key, W kind) { (void)push_frontend_page_43dfa0(f, key, kind, factory, pages, music); };
+    switch (read(f, 0x5e3794))
+    {
+    case 0:
+        put(f, 0x5e3798, 0);
+        put(f, 0x5e379c, 2);
+        put(f, 0x5fd040, 0);
+        for (W player = 1; player <= 4u; ++player)
+        {
+            put(f, 0x5fcff0u + (player - 1u) * 8u, 0);
+            put(f, 0x5fcff4u + (player - 1u) * 8u, player);
+        }
+        put(f, 0x5e3794, 1);
+        return;
+    case 1:
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        push(0x18, lan_wait_page_kind);
+        put(f, 0x5e3794, 2);
+        return;
+    case 2: {
+        if (lan.cancelled() || !lan.race_pending())
+        {
+            put(f, 0x5e3794, 7);
+            return;
+        }
+        const auto setup = lan.take_race();
+        std::copy(setup.roster.begin(), setup.roster.end(), f.source.source_bytes(0x61c008, 64).begin());
+        const auto local = read(f, 0x5e37a4);
+        put(f, 0x61c008, lan_remote_slot(local)); // the host's player
+        put(f, 0x61c014, local);                  // this PC's player
+        put(f, 0x5e379c, read(f, 0x61c038));
+        put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
+        prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
+        lan.begin_race(setup.race_id, setup.seed, 1, lan_vehicles(f));
+        put(f, 0x5e3794, 3);
+        push(0, 0x19);
+        return;
+    }
+    case 3:
+        lan.end_race();
+        if (read(f, 0x61c048) != 0)
+        {
+            put(f, 0x5e3794, 7);
+            return;
+        }
+        award_frontend_quick_race_points_44d315(f.source);
+        rank_frontend_multiplayer_scores_44d030(f.source);
+        put(f, 0x5e3794, 4);
+        return;
+    case 4:
+        push(0x1b, 0x21);
+        put(f, 0x5e3794, 5);
+        return;
+    case 5:
+        if (read(f, 0x5fcfec) == 1)
+            put(f, 0x5e3794, 1);
+        else if (read(f, 0x5fcfec) == 2)
+            put(f, 0x5e3794, 7);
+        return;
+    case 7:
+        lan.stop();
+        put(f, 0x5ff4a0, read(f, 0x5e37a4));
+        request_frontend_save_page_43d500(f, 0, factory, pages, music);
+        put(f, 0x5e3794, 8);
+        return;
+    case 8:
+        (void)pop_frontend_page_43eef0(f, pages, music);
+        return;
+    default:
+        return;
+    }
+}
 void format_player_name(FrontendState &f, W player, std::span<std::uint8_t> output, W return_site)
 {
     const auto platform = f.shared_platform();
@@ -202,6 +288,13 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
                                              SourceNavigationPageServices &pages, CampaignScoreMusic &music)
 {
     f.shared_platform()->require_owner_thread();
+    auto &lan = lan::session();
+    if (lan.role() == lan::Role::client)
+    {
+        advance_lan_client(f, factory, pages, music);
+        return;
+    }
+    const bool lan_host = lan.role() == lan::Role::host;
     auto push = [&](W key, W kind) { (void)push_frontend_page_43dfa0(f, key, kind, factory, pages, music); };
     switch (read(f, 0x5e3794))
     {
@@ -222,10 +315,22 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         return;
     case 1: // 44D16E: Join24
         put(f, 0x5ff4a0, read(f, 0x5e37a4));
-        push(0x18, 0x18);
+        push(0x18, lan_host ? lan_wait_page_kind : 0x18u); // NEW (LAN): wait for the other PC
         put(f, 0x5e3794, 2);
         return;
     case 2: // 44D196
+        if (lan_host)
+        {
+            // NEW (LAN): this PC's menu controller and the other PC's player.
+            const bool playing = lan.connected() && !lan.cancelled();
+            put(f, 0x5e3c08, playing ? 0u : 1u);
+            if (playing)
+            {
+                put(f, 0x5e379c, 2);
+                put(f, 0x5e3c0c, read(f, 0x5e37a4));
+                put(f, 0x5e3c10, lan_remote_slot(read(f, 0x5e37a4)));
+            }
+        }
         if (read(f, 0x5e3c08) != 0)
         {
             put(f, 0x5e3794, 7);
@@ -256,11 +361,20 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         put(f, 0x61c03c, read(f, 0x5e39d4));
         put(f, 0x61c040, read(f, 0x5e39d8));
         prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
+        if (lan_host)
+        {
+            // NEW (LAN): send the launched roster and a seed; race in lockstep as row 0.
+            const auto seed = (frontend_rand_463289(f) << 16) ^ frontend_rand_463289(f);
+            const auto bytes = f.source.source_bytes(0x61c008, 64);
+            const auto id = lan.host_publish_race(std::span<const std::uint8_t, 64>{bytes.data(), 64}, seed);
+            lan.begin_race(id, seed, 0, lan_vehicles(f));
+        }
         put(f, 0x5e3794, 4);
         push(0, 0x19);
         return;
     }
     case 4: // 44D2F9
+        lan.end_race(); // NEW (LAN): no effect without a LAN race
         if (read(f, 0x61c048) != 0)
         {
             put(f, 0x5e3794, 7);
@@ -284,6 +398,8 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
             put(f, 0x5e3794, 7);
         return;
     case 7: // 44D3C6
+        if (lan_host)
+            lan.stop(); // NEW (LAN)
         put(f, 0x5ff4a0, read(f, 0x5e37a4));
         request_frontend_save_page_43d500(f, 0, factory, pages, music);
         put(f, 0x5e3794, 8);

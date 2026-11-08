@@ -145,6 +145,7 @@ add_executable(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.c
   src/source_core_race_draw.cpp
   src/source_core_race_draw_remaining.cpp
   src/source_core_race_update.cpp
+  src/lan_race_bridge.cpp
   src/source_credits_page.cpp
   src/source_crt_binary_open.cpp
   src/source_crt_buffer.cpp
@@ -229,6 +230,7 @@ add_executable(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.c
   src/source_multi_page.cpp
   src/source_multiplayer_mode.cpp
   src/source_multiplayer_pages.cpp
+  src/source_lan_menu.cpp
   src/source_native_crt.cpp
   src/source_native_vehicle_update.cpp
   src/source_next_scene_adapters.cpp
@@ -565,7 +567,7 @@ set(SGN_DISCORD_CLIENT_ID "1567966717899178024" CACHE STRING "Discord applicatio
 add_library(sgn_discord_presence STATIC src/platform/discord_presence.cpp)
 target_link_libraries(sgn_discord_presence PUBLIC project_options Threads::Threads)
 target_link_libraries(StuntGP PRIVATE sgn_discord_presence)
-target_link_libraries(StuntGP PRIVATE retail_multiplayer_scores)
+target_link_libraries(StuntGP PRIVATE retail_multiplayer_scores sgn_lan)
 set_source_files_properties(src/main_portable.cpp PROPERTIES
   COMPILE_DEFINITIONS "SGN_DISCORD_CLIENT_ID=\"${SGN_DISCORD_CLIENT_ID}\"")
 if(BUILD_TESTING)

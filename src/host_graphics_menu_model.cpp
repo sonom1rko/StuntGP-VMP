@@ -294,6 +294,9 @@ struct Language
     std::u8string_view advanced;     // R29: pause row in CAMERA's slot (<= 11 bytes)
     std::array<std::u8string_view, 4> port_credits;
     std::u8string_view presence_menu, presence_race;
+    // NEW (LAN): host row, host help, join row, join help, waiting for a player,
+    // searching, connected and waiting for the host, ESC to cancel.
+    std::array<std::u8string_view, 8> lan;
 };
 namespace
 {
@@ -345,7 +348,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Vulkan port quality control, Prompting, Bug Fixes, RPC and Icon Art: sonom1rko",
       u8"Documentation, General Help, and fun: Trickstart Community"},
      u8"In the menus",
-     u8"Racing"},
+     u8"Racing",
+     {u8"HOST LAN", u8"Host a two player race on the local network.", u8"JOIN LAN", u8"Join a race hosted on the local network.", u8"WAITING FOR A PLAYER...", u8"SEARCHING FOR A LAN GAME...", u8"CONNECTED - WAITING FOR THE HOST", u8"ESC TO CANCEL"}},
     {u8"Nederlands",
      u8"GRAFISCHE OPTIES",
      u8"Pas moderne beeld- en kwaliteitsinstellingen aan.",
@@ -393,7 +397,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Kwaliteitscontrole Vulkan-port, prompts, bugfixes, RPC en icoon: sonom1rko",
       u8"Documentatie, algemene hulp en plezier: Trickstart Community"},
      u8"In de menu's",
-     u8"Aan het racen"},
+     u8"Aan het racen",
+     {u8"LAN HOSTEN", u8"Host een race voor twee spelers op het lokale netwerk.", u8"LAN DEELNEMEN", u8"Neem deel aan een race op het lokale netwerk.", u8"WACHTEN OP EEN SPELER...", u8"LAN-SPEL ZOEKEN...", u8"VERBONDEN - WACHTEN OP DE HOST", u8"ESC OM TE ANNULEREN"}},
     {u8"Deutsch",
      u8"GRAFIK",
      u8"Moderne Grafik- und Bildqualität einstellen.",
@@ -441,7 +446,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Qualitätskontrolle Vulkan-Port, Prompts, Bugfixes, RPC und Icon: sonom1rko",
       u8"Dokumentation, allgemeine Hilfe und Spaß: Trickstart Community"},
      u8"In den Menüs",
-     u8"Im Rennen"},
+     u8"Im Rennen",
+     {u8"LAN HOSTEN", u8"Ein Rennen für zwei Spieler im lokalen Netzwerk hosten.", u8"LAN BEITRETEN", u8"Einem Rennen im lokalen Netzwerk beitreten.", u8"WARTE AUF EINEN SPIELER...", u8"SUCHE LAN-SPIEL...", u8"VERBUNDEN - WARTE AUF DEN HOST", u8"ESC ZUM ABBRECHEN"}},
     {u8"Svenska",
      u8"GRAFIK",
      u8"Justera moderna inställningar för bildkvalitet.",
@@ -489,7 +495,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Kvalitetskontroll av Vulkan-port, prompter, buggfixar, RPC och ikon: sonom1rko",
       u8"Dokumentation, allmän hjälp och kul: Trickstart Community"},
      u8"I menyerna",
-     u8"Kör lopp"},
+     u8"Kör lopp",
+     {u8"VÄRD LAN", u8"Var värd för ett lopp för två spelare i det lokala nätverket.", u8"GÅ MED I LAN", u8"Gå med i ett lopp i det lokala nätverket.", u8"VÄNTAR PÅ EN SPELARE...", u8"SÖKER LAN-SPEL...", u8"ANSLUTEN - VÄNTAR PÅ VÄRDEN", u8"ESC FÖR ATT AVBRYTA"}},
     {u8"Italiano",
      u8"GRAFICA",
      u8"Per regolare le opzioni moderne di qualità grafica.",
@@ -537,7 +544,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Controllo qualità port Vulkan, prompt, fix bug, RPC e icona: sonom1rko",
       u8"Documentazione, aiuto generale e divertimento: Trickstart Community"},
      u8"Nei menu",
-     u8"In gara"},
+     u8"In gara",
+     {u8"OSPITA LAN", u8"Ospita una gara per due giocatori sulla rete locale.", u8"UNISCITI LAN", u8"Partecipa a una gara ospitata sulla rete locale.", u8"IN ATTESA DI UN GIOCATORE...", u8"RICERCA PARTITA LAN...", u8"COLLEGATO - IN ATTESA DELL'HOST", u8"ESC PER ANNULLARE"}},
     {u8"Espanol",
      u8"GRÁFICOS",
      u8"Ajustar las opciones modernas de calidad gráfica.",
@@ -585,7 +593,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Control de calidad del port Vulkan, prompts, arreglos, RPC e icono: sonom1rko",
       u8"Documentación, ayuda general y diversión: Trickstart Community"},
      u8"En los menús",
-     u8"En carrera"},
+     u8"En carrera",
+     {u8"CREAR LAN", u8"Crea una carrera para dos jugadores en la red local.", u8"UNIRSE A LAN", u8"Únete a una carrera en la red local.", u8"ESPERANDO A UN JUGADOR...", u8"BUSCANDO PARTIDA LAN...", u8"CONECTADO - ESPERANDO AL ANFITRIÓN", u8"ESC PARA CANCELAR"}},
     {u8"Francais",
      u8"GRAPHISMES",
      u8"Modifiez les options modernes de qualité graphique.",
@@ -633,7 +642,8 @@ constexpr std::array<Language, 7> languages{{
       u8"Contrôle qualité portage Vulkan, prompts, correctifs, RPC et icône : sonom1rko",
       u8"Documentation, aide générale et plaisir : Trickstart Community"},
      u8"Dans les menus",
-     u8"En course"},
+     u8"En course",
+     {u8"HÉBERGER LAN", u8"Héberger une course à deux joueurs sur le réseau local.", u8"REJOINDRE LAN", u8"Rejoindre une course sur le réseau local.", u8"EN ATTENTE D'UN JOUEUR...", u8"RECHERCHE DE PARTIE LAN...", u8"CONNECTÉ - EN ATTENTE DE L'HÔTE", u8"ÉCHAP POUR ANNULER"}},
 }};
 std::size_t index(Row row)
 {
@@ -662,6 +672,10 @@ std::u8string_view port_credit(const Language &l, unsigned line)
 std::u8string_view presence_menu(const Language &l)
 {
     return l.presence_menu;
+}
+std::u8string_view lan_text(const Language &l, unsigned index)
+{
+    return l.lan.at(index);
 }
 std::u8string_view presence_race(const Language &l)
 {

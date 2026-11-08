@@ -37,7 +37,7 @@ std::uint32_t push_frontend_page_43dfa0(FrontendState &f, std::uint32_t key, std
                                         CampaignScoreMusic &music)
 {
     const auto signed_kind = std::bit_cast<std::int32_t>(kind);
-    if (signed_kind < 1 || signed_kind > 40)
+    if ((signed_kind < 1 || signed_kind > 40) && kind != 0x7e01u) // NEW (LAN): the waiting page
         return 0;
     auto word = [&](std::uint32_t address) -> std::uint32_t & { return f.source.source_word(address); };
     auto retained = word(0x5ff3f8);

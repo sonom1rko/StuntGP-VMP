@@ -1,4 +1,5 @@
 #include "sgn/source_core_race_draw.hpp"
+#include "sgn/lan_race_bridge.hpp"
 #include "sgn/host_profiler.hpp"
 #include "sgn/host_presentation.hpp"
 #include "sgn/host_wide_race_view.hpp"
@@ -319,6 +320,7 @@ SourceCoreRaceDrawKind draw_source_core_race_4427b0(SourceCoreRaceDrawContext &c
         auto frame = loading(c);
         clear_loading_frame_4328c0(frame, 0, c.sink, c.device); // 4427E7
     }
+    LanDrawGuard lan_guard(s, c.frontend.shared_platform()->state().random); // NEW (LAN lockstep)
     (void)draw_source_core_views_442640(c);                     // 4427EC
     reset_screen_material_cache_42e420(s.ui.selected_material); // 4427F1
     {

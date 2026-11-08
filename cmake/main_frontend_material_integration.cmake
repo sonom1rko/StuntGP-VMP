@@ -11,5 +11,7 @@ target_link_libraries(source_application_runtime PUBLIC source_frontend_material
 # Actual source442810 update composition; missing source-world children remain
 # explicit providers. Does not construct a preview Session or activate drawing.
 target_sources(source_application_runtime PRIVATE src/source_core_race_update.cpp)
+target_sources(source_application_runtime PRIVATE src/lan_race_bridge.cpp) # NEW (LAN lockstep)
+target_link_libraries(source_application_runtime PUBLIC sgn_lan)
 target_link_libraries(source_application_runtime PUBLIC source_input_session
   retail_frontend_clock race_session_iteration session_outer_capture)

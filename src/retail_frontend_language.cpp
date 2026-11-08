@@ -97,6 +97,8 @@ std::uint32_t initialize_frontend_language_catalog(FrontendLanguageCatalogViews 
 }
 FrontendLanguageTextIdentity frontend_language_text_441170(FrontendLanguageStrings strings, std::uint32_t id)
 {
+    if (id - frontend_host_text_first < frontend_host_text_count)
+        return {frontend_host_text_tag | (id - frontend_host_text_first)}; // NEW (host texts)
     if (id < strings.text_handles.size())
         return {strings.text_handles[id]};
     // 441170 indexes the source words continuously. PageLanguage ids733..740
@@ -118,6 +120,18 @@ std::span<const std::uint8_t> resolve_frontend_language_text(FrontendLanguageStr
 {
     if (identity.value == 0)
         return {};
+    if ((identity.value & (frontend_catalog_text_tag | frontend_host_text_tag)) == frontend_host_text_tag)
+    {
+        // NEW (host texts): one fixed slot, written by the host before use.
+        const auto slot = std::size_t(identity.value & ~frontend_host_text_tag) * frontend_host_text_bytes;
+        if (slot + frontend_host_text_bytes > strings.host_text.size())
+            throw std::invalid_argument("frontend host text outside its owner");
+        const auto value = strings.host_text.subspan(slot, frontend_host_text_bytes);
+        const auto end = std::find(value.begin(), value.end(), std::uint8_t{});
+        if (end == value.end())
+            throw std::invalid_argument("frontend host text lacks a bounded NUL");
+        return value.first(static_cast<std::size_t>(end - value.begin()) + 1);
+    }
     const auto sentinel = identity.value == frontend_catalog_text_tag;
     const auto catalog = (identity.value & frontend_catalog_text_tag) != 0;
     const auto offset = sentinel ? 0u : (identity.value & ~frontend_catalog_text_tag) - 1u;

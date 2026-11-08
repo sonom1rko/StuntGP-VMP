@@ -81,7 +81,8 @@ target_sources(source_menu_reconstruction PRIVATE src/source_control_configurati
 
 # Full multiplayer QUICK RACE 44D100 / TOURNAMENT 44DD10 modes and pages Join24, Standings33.
 target_sources(source_menu_reconstruction PRIVATE src/source_multiplayer_mode.cpp src/source_multiplayer_pages.cpp)
-target_link_libraries(source_menu_reconstruction PUBLIC retail_multiplayer_scores)
+target_sources(source_menu_reconstruction PRIVATE src/source_lan_menu.cpp)
+target_link_libraries(source_menu_reconstruction PUBLIC retail_multiplayer_scores sgn_lan)
 
 #Full mode5 campaign with its actual source result owners.
 target_sources(source_menu_reconstruction PRIVATE src/source_campaign_mode.cpp)

@@ -27,6 +27,7 @@
 #include "sgn/source_control_configuration_pages.hpp"
 #include "sgn/source_multiplayer_mode.hpp"
 #include "sgn/source_multiplayer_pages.hpp"
+#include "sgn/source_lan_menu.hpp"
 #include "sgn/source_language_page.hpp"
 #include "sgn/source_start_mode2.hpp"
 #include "sgn/source_selection_data.hpp"
@@ -116,6 +117,8 @@ Word SourceMainMenuChildren::create_other_page(FrontendState &f, Word key, Word 
         return create_frontend_audio_options_43e000(f, key, *this, *this);
     if (kind == 27)
         return create_frontend_save_page_43e000(f, key, *this, *this, save_);
+    if (kind == lan_wait_page_kind)
+        return create_frontend_lan_wait_page(f, key);
     if (kind == 20)
         return create_frontend_tournament_page_43e000(f, key, *this, *this);
     if (kind == 24)
@@ -136,6 +139,8 @@ void SourceMainMenuChildren::close_other_page(FrontendState &f, Word page, Word 
         destroy_frontend_control_page_4557f0(f, page);
         return;
     }
+    if (callback == lan_wait_page_close)
+        return; // NEW (LAN): nothing owned
     if (callback == 0x455d70)
     {
         destroy_frontend_tournament_page_455d70(f, page);
@@ -284,6 +289,9 @@ void SourceMainMenuChildren::remaining_selection_page_event(FrontendState &f, Wo
         return;
     case 0x455800:
         (void)dispatch_frontend_control_page_455800(f, page, event, *this, music_, *this, *this, *this);
+        return;
+    case lan_wait_page_event:
+        (void)dispatch_frontend_lan_wait_page(f, page, event, *this, music_, *this);
         return;
     case 0x455d90:
         (void)dispatch_frontend_tournament_page_455d90(f, page, event, *this, music_, *this, *this);

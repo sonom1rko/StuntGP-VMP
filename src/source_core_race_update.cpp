@@ -1,4 +1,5 @@
 #include "sgn/source_core_race_update.hpp"
+#include "sgn/lan_race_bridge.hpp"
 #include "sgn/source_audio_region.hpp"
 #include "sgn/source_race_lifecycle.hpp"
 #include "sgn/source_camera_dispatch.hpp"
@@ -88,7 +89,13 @@ class CoreOuterCalls final
         const auto result = acquire_dispatch_source_platform_input(frontend_, input_.keyboard, input_.direct_input);
         if (result.status != SourceInputStatus::completed)
             return result.physical_slot;
+        lan_capture_local_controls(world()); // NEW (LAN lockstep): no effect outside a LAN race
         return std::nullopt;
+    }
+    // NEW (LAN lockstep): the other PC's controls for the next step are missing.
+    bool lan_wait_442838()
+    {
+        return lan_step_must_wait(world());
     }
     void clock_442490()
     {
@@ -105,6 +112,7 @@ class CoreOuterCalls final
         auto &s = world();
         if (advance_pause_gate_4423d0(session_pause_gate_view(s)) == 0)
         {
+            lan_apply_step(s, platform_.state().random); // NEW (LAN lockstep): no effect outside a LAN race
             {
                 SGN_PROFILE_SCOPE("update.camera_405210");
                 advance_source_camera_405210(platform_);
