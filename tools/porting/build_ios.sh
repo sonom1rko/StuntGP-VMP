@@ -47,6 +47,11 @@ cmake -S "$root" -B "$out/$target" -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_
   -DSGN_HOST_SHADER_DIR="$macos/shaders" >/dev/null
 cmake --build "$out/$target" --target StuntGP
 app=$out/$target/StuntGP.app
+# The app icon (StuntLogoIconComposer.icon, made with Icon Composer), compiled by Xcode's actool into the
+# app: Assets.car and the PNGs Info.plist names (tools/porting/ios/Info.plist.in).
+xcrun actool "$root/StuntLogoIconComposer.icon" --compile "$app" --app-icon StuntLogoIconComposer \
+  --platform $sysroot --target-device iphone --target-device ipad --minimum-deployment-target 26.0 \
+  --output-partial-info-plist "$out/$target/icon-partial.plist" >/dev/null
 # The retail data inside the app (read-only; the game writes in its Documents).
 mkdir -p "$app/data"
 rsync -a --delete "$root/data/retail/" "$app/data/retail/"

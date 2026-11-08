@@ -8,6 +8,31 @@
 	<string>Stunt GP</string>
 	<key>CFBundleExecutable</key>
 	<string>StuntGP</string>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>StuntLogoIconComposer60x60</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>StuntLogoIconComposer</string>
+		</dict>
+	</dict>
+	<key>CFBundleIcons~ipad</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>StuntLogoIconComposer60x60</string>
+				<string>StuntLogoIconComposer76x76</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>StuntLogoIconComposer</string>
+		</dict>
+	</dict>
 	<key>CFBundleIdentifier</key>
 	<string>${SGN_IOS_BUNDLE_ID}</string>
 	<key>CFBundleInfoDictionaryVersion</key>
