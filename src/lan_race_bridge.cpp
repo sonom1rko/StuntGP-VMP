@@ -88,8 +88,15 @@ std::uint64_t race_hash(const RaceSessionState &s, std::uint32_t random)
 void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t random)
 {
     static std::FILE *out = [] {
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv/fopen: a diagnostic path read once, on the owner thread
+#endif
         const char *path = std::getenv("SGN_LAN_TRACE");
         return path ? std::fopen(path, "w") : nullptr;
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
     }();
     if (!out)
         return;
