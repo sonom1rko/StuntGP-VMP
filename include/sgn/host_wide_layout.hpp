@@ -176,6 +176,12 @@ struct WideView
     // (x0,x1,y0,y1), computed like 4250A0 from the widened view.
     float clip_screen[4]{}, clip_expanded[4]{};
 };
+// NEW HOST (split fill): the original two-player split (424C30 selectors 8 and 9)
+// draws two 320x240 views centred in the frame, leaving the upper and lower
+// quarters black. Outside the original 4:3 presentation those views are
+// extended Vert+ to the full canvas height (factor 2, more vertical field of
+// view, no stretching); the HUD anchors follow the same widened view. 1 otherwise.
+float split_fill_y(const Layout &, const retail::ViewportState &) noexcept;
 WideView widened_view(const Layout &, const retail::ViewportState &) noexcept;
 inline WideView widened_view(const retail::ViewportState &v) noexcept
 {

@@ -81,6 +81,7 @@ void RaceViewScope::published(retail::RaceSessionState &s) noexcept
     const auto layout = current();
     const bool wide = layout.wide();
     float factor_x = wide ? layout.scale_x() : 1.0f, factor_y = wide ? layout.scale_y() : 1.0f;
+    factor_y *= split_fill_y(layout, s.viewport); // NEW HOST (split fill)
     // NEW HOST (R23): interpolation guard band on top of Hor+, see the header.
     // The words just published by 402E90 are the original P.x/P.y, so the
     // visible half-extent tangents are k/P.x and k_y/P.y.

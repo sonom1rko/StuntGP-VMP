@@ -154,11 +154,18 @@ bool configure(std::wstring_view command_line) noexcept
     return original_4x3();
 }
 
+float split_fill_y(const Layout &layout, const retail::ViewportState &v) noexcept
+{
+    if (layout.original_4x3 || (v.selector != 8 && v.selector != 9))
+        return 1.0f;
+    return 2.0f;
+}
 WideView widened_view(const Layout &layout, const retail::ViewportState &v) noexcept
 {
+    const float fill = split_fill_y(layout, v);
     if (!layout.wide())
-        return widened_view(1.0f, 1.0f, v);
-    return widened_view(layout.scale_x(), layout.scale_y(), v);
+        return widened_view(1.0f, fill, v);
+    return widened_view(layout.scale_x(), layout.scale_y() * fill, v);
 }
 WideView widened_view(float factor_x, float factor_y, const retail::ViewportState &v) noexcept
 {
