@@ -196,17 +196,28 @@ SdlMenuKeyboardAcquisition::SdlMenuKeyboardAcquisition()
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 namespace
 {
-// NEW, iOS port: a key pressed and released between two reads (a tap on an iOS keyboard, or one the
-// simulator sends) still reads as pressed once; the game samples the state once per frame.
-std::array<bool, SDL_SCANCODE_COUNT> &pressed_since_read()
+// NEW, iOS port: the game samples the keyboard state once per frame, so a key pressed and released
+// between two reads (a tap on an iOS keyboard, or the ones the simulator sends) would be lost. Each
+// press is queued and read as one frame pressed, then released for a few frames (the menus skip a
+// press that follows another too closely), so every press counts.
+constexpr std::uint8_t released_frames = 8;
+struct KeyPresses
 {
-    static std::array<bool, SDL_SCANCODE_COUNT> pressed{};
-    return pressed;
+    std::array<std::uint8_t, SDL_SCANCODE_COUNT> pending{}, gap{};
+};
+KeyPresses &key_presses()
+{
+    static KeyPresses presses;
+    return presses;
 }
-bool SDLCALL latch_key(void *, SDL_Event *e)
+bool SDLCALL queue_key(void *, SDL_Event *e)
 {
-    if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode < SDL_SCANCODE_COUNT)
-        pressed_since_read()[e->key.scancode] = true;
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.scancode < SDL_SCANCODE_COUNT)
+    {
+        auto &pending = key_presses().pending[e->key.scancode];
+        if (pending < 8)
+            ++pending;
+    }
     return true;
 }
 } // namespace
@@ -218,13 +229,26 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
     int count = 0;
     const bool *keys = SDL_GetKeyboardState(&count);
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-    static const bool watching = SDL_AddEventWatch(latch_key, nullptr);
+    static const bool watching = SDL_AddEventWatch(queue_key, nullptr);
     (void)watching;
     static std::array<bool, SDL_SCANCODE_COUNT> merged{};
-    auto &latched = pressed_since_read();
-    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
-        merged[std::size_t(i)] = (keys && i < count && keys[i]) || latched[std::size_t(i)];
-    latched.fill(false);
+    auto &presses = key_presses();
+    for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
+    {
+        const bool held = keys && int(i) < count && keys[i];
+        bool down = held;
+        if (presses.gap[i] != 0)
+            --presses.gap[i]; // released frames after a shown press
+        else if (presses.pending[i] != 0)
+        {
+            --presses.pending[i];
+            presses.gap[i] = released_frames;
+            down = true;
+        }
+        if (held && presses.pending[i] != 0)
+            --presses.pending[i]; // a held key is its own press
+        merged[i] = down;
+    }
     keys = merged.data();
     count = SDL_SCANCODE_COUNT;
 #endif
