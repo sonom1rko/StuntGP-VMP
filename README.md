@@ -15,8 +15,7 @@ Dreiji: Original porter for the DirectX12 Port\
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
 # Known Issues:
-Multiplayer mode crashes instantly.\
-Controller input crashes the game after 10-30 seconds in race.
+Nothing for now :)
 
 # Next Plans:
 - [ ] Full Documentation of the code.
