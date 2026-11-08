@@ -28,6 +28,7 @@
 #if TARGET_OS_IPHONE
 #include <SDL3/SDL_main.h> // NEW, iOS port: main runs inside UIKit's application (SDL_RunApp)
 #include "sgn/platform/ios_touch_controls.hpp"
+#include "sgn/lan_session.hpp"
 #endif
 #endif
 #include <bit>
@@ -599,6 +600,16 @@ int main(int argc, char **argv)
             focus.window.windowID = SDL_GetWindowID(window.native());
             SDL_PushEvent(&focus);
             platform::ios::install_touch_controls(window.native()); // NEW, iOS port: on-screen controls
+            // NEW, iOS port: iOS suspends the app in the background; in a LAN race the host is told at once.
+            SDL_AddEventWatch(
+                [](void *, SDL_Event *event) {
+                    if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+                        lan::session().set_background(true);
+                    else if (event->type == SDL_EVENT_WILL_ENTER_FOREGROUND)
+                        lan::session().set_background(false);
+                    return true;
+                },
+                nullptr);
         }
 #endif
         app.binding.emplace(App::MenuWindowBinding{app.source_application_core->window_words(),

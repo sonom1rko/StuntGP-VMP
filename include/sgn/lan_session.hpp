@@ -6,11 +6,13 @@
 // are ready it chooses track and cars and sends the roster and the random seed;
 // all start the race from the same step counter. The joining PCs talk only to
 // the host, which decides every row's controls for every step and sends them
-// to every joined PC, its own row included: a joined PC that goes silent (an
-// iPhone whose app went to the background) or falls far behind gets
-// no-driving controls from the host until its controls arrive in time again,
-// so the others race on; when it comes back it receives the steps it missed
-// and runs them faster than real time until it has caught up.
+// to every joined PC, its own row included. A joined PC applies its own
+// controls at once; the host replaces them only for a PC that is away (an
+// iPhone app in the background, which tells the host, or a PC silent or far
+// behind): its car gets no-driving controls and the others race on. Back, that
+// PC receives the steps it missed, runs them faster than real time and
+// applies the host's decision for its own row too, until the host takes its
+// controls again.
 // Plain UDP on one port; the joining PC lists the hosts that answer a
 // broadcast and the player picks one. Owner thread only.
 #include <array>
@@ -72,7 +74,7 @@ struct RaceSetup
 class Session
 {
   public:
-    static constexpr std::uint32_t input_delay = 3;
+    static constexpr std::uint32_t input_delay = 4;
     static constexpr std::uint32_t start_tick = 1000; // agreed simulation_tick at the first race step
 
     void start_host();
@@ -240,6 +242,15 @@ class Session
     bool ready();
     // Joined PC: the host is several steps ahead; run extra steps when ready().
     bool behind() const noexcept;
+    // An iPhone app going to the background (iOS suspends it): a joined PC
+    // tells the host at once, so the others do not wait for it, and sends no
+    // controls until it is in the foreground again.
+    void set_background(bool background);
+    // Joined PC: it applies the host's decision for its own row (it was away).
+    bool following_host() const noexcept
+    {
+        return own_from_ > tick_;
+    }
     // Controls of every row for next_tick(); queues and sends the local
     // controls for next_tick()+input_delay, then advances the step.
     std::array<TickInput, max_players> consume();
@@ -267,8 +278,10 @@ class Session
         unsigned size{};
         double last_heard{};
         std::optional<RaceSetup> publishing; // sent until it answers with that race's controls
-        std::uint32_t next{}; // the first step of the running race it has not run (0: still loading)
-        bool away{};          // the race goes on without its controls until they arrive in time
+        std::uint32_t next{};  // the first step of the running race it has not run (0: still loading)
+        bool away{};           // the race goes on without its controls until they arrive in time
+        std::uint32_t floor{}; // away: its controls up to this step (tick+1) were sent, wait for them
+        std::uint32_t own_from{}; // the host takes its own controls from this step (UINT32_MAX: away)
     };
     void open(std::uint16_t bind_port);
     void send_to(const std::uint8_t *data, std::size_t size, const void *address, unsigned address_size);
@@ -290,7 +303,13 @@ class Session
     Role role_{Role::none};
     std::intptr_t socket_{-1};
     std::uint16_t bound_port_{};
-    bool connected_{}, cancelled_{};
+    bool connected_{}, cancelled_{}, background_{};
+    // Joined PC: the first step for which it applies its own controls; before
+    // it (after being away) it applies the host's decision for its row too.
+    std::uint32_t own_from_{};
+    std::uint32_t host_seen_tick_{};
+    bool await_away_ack_{}; // it told the host it was away: wait until the host says so
+    void went_away();
     std::string local_address_;
     double last_hello_{}, last_lobby_{}, last_send_{}, join_started_{}, host_heard_{}, last_poll_{};
 

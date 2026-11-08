@@ -38,7 +38,7 @@ template <class Calls> SourceOuterOutcome source_outer_body_442810(Calls &calls)
     while (calls.clock().scheduled < calls.clock().observed)
     {
         // NEW (LAN lockstep): a race step waiting for the other PC ends this
-        // frame's steps; the clock keeps its debt for the next frames.
+        // frame's steps (and drops the clock's debt, see lan_wait_442838).
         if constexpr (requires { calls.lan_wait_442838(); })
             if (calls.lan_wait_442838())
                 break;

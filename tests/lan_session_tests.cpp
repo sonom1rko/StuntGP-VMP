@@ -232,6 +232,9 @@ try
     // the host and the other joined PC race on without waiting, its car gets
     // no driving controls; back, it receives the steps it missed, runs them
     // faster than real time and drives again. Every PC sees the same controls.
+    // First silent (the host notices after a moment), then telling the host
+    // (an iPhone app going to the background): the others do not stop at all.
+    for (const bool notice : {false, true})
     {
         Session h, x, y;
         const std::vector<Session *> three{&h, &x, &y};
@@ -260,7 +263,8 @@ try
         std::array<std::uint32_t, 3> done3{};
         const auto start3 = std::chrono::steady_clock::now();
         std::chrono::steady_clock::time_point left{};
-        bool was_behind = false;
+        bool was_behind = false, resumed = false;
+        std::uint32_t host_at_leave = 0, host_steps_250ms = 0;
         while (*std::min_element(done3.begin(), done3.end()) < steps)
         {
             const auto now = std::chrono::steady_clock::now();
@@ -268,8 +272,20 @@ try
                 throw std::runtime_error("away: stalled at " + std::to_string(done3[0]) + " " +
                                          std::to_string(done3[1]) + " " + std::to_string(done3[2]));
             if (done3[2] == leaves && left == std::chrono::steady_clock::time_point{})
+            {
                 left = now;
+                host_at_leave = done3[0];
+                if (notice)
+                    y.set_background(true);
+            }
             const bool y_suspended = left != std::chrono::steady_clock::time_point{} && now - left < gone;
+            if (notice && !y_suspended && left != std::chrono::steady_clock::time_point{} && !resumed)
+            {
+                resumed = true;
+                y.set_background(false);
+            }
+            if (left != std::chrono::steady_clock::time_point{} && now - left < std::chrono::milliseconds(250))
+                host_steps_250ms = done3[0] - host_at_leave;
             // About one step per millisecond (real time); y catches up as fast as it can.
             const auto due = std::uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - start3).count());
             for (unsigned p = 0; p < 3; ++p)
@@ -301,6 +317,9 @@ try
         check(seen3[0][steps - 1][2] == controls(2, steps - 1) && seen3[0][steps - 1][1] == controls(1, steps - 1),
               "away: caught up, it drives again");
         check(h.players()[2].present, "away: the PC kept its seat");
+        if (notice)
+            check(host_steps_250ms > 150, "away: told, the host does not wait (" + std::to_string(host_steps_250ms) +
+                                              " steps in 250 ms)");
         for (auto *s : pcs)
             s->stop();
     }

@@ -6,6 +6,7 @@
 #include "sgn/race_session_pause.hpp"
 #include "sgn/race_session_scene.hpp"
 #include "sgn/retail_scene_transition.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -100,7 +101,10 @@ void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t ran
     }();
     if (!out)
         return;
-    std::fprintf(out, "%u r=%08x sim=%u", tick, random, s.simulation_tick);
+    using clock = std::chrono::steady_clock;
+    static const auto start = clock::now();
+    std::fprintf(out, "%u ms=%.1f r=%08x sim=%u", tick,
+                 std::chrono::duration<double, std::milli>(clock::now() - start).count(), random, s.simulation_tick);
     const auto hash = [&](const char *name, const auto &value) {
         if constexpr (std::is_trivially_copyable_v<std::decay_t<decltype(value)>>)
         {
