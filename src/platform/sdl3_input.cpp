@@ -3,7 +3,7 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include "sgn/platform/ios_touch_controls.hpp"
-#include "sgn/platform/touch_key_alias.hpp"
+#include "sgn/platform/touch_controls_state.hpp"
 #endif
 #endif
 #include <array>
@@ -269,7 +269,7 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
                               }};
     fill_virtual_key_state(state, snapshot);
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-    // A touch button also holds the key the player chose for its race action (touch_key_alias.hpp).
+    // A touch button also holds the key the player chose for its race action (touch_controls_state.hpp).
     for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
         if (touched[i])
             if (const auto vk = virtual_key_of_scancode(int(i)); vk && touch_key_alias[vk])

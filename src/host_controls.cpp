@@ -1,6 +1,6 @@
 // NEW (not in the 2001 game): see include/sgn/host_controls.hpp.
 #include "sgn/host_controls.hpp"
-#include "sgn/platform/touch_key_alias.hpp"
+#include "sgn/platform/touch_controls_state.hpp"
 #include "source_input_data.hpp"
 #include <algorithm>
 #include <fstream>

@@ -1,6 +1,7 @@
 // NEW, iOS port: see include/sgn/platform/ios_touch_controls.hpp.
 #import <UIKit/UIKit.h>
 #include "sgn/platform/ios_touch_controls.hpp"
+#include "sgn/platform/touch_controls_state.hpp"
 #include <array>
 #include <vector>
 
@@ -32,12 +33,15 @@ void release(SDL_Scancode key)
 }
 } // namespace
 
-// One round control: a key, an SF Symbol, a centre and a radius (points).
+// One round control: a key, an SF Symbol, a centre and a radius (points). Its place is a fraction of
+// the safe area plus an offset in points.
 @interface SGNTouchControl : NSObject
 @property(nonatomic) SDL_Scancode key;
 @property(nonatomic) CGPoint center;
 @property(nonatomic) CGFloat radius;
-@property(nonatomic) BOOL dpad; // a finger may slide between the D-pad's arrows
+@property(nonatomic) BOOL race;      // a race button (else a menu button)
+@property(nonatomic) NSInteger group; // a finger may slide between the controls of a group (0: none)
+@property(nonatomic) CGPoint fraction, offset;
 @property(nonatomic, strong) CAShapeLayer *disc;
 @property(nonatomic, strong) CALayer *icon;
 @end
@@ -50,6 +54,7 @@ void release(SDL_Scancode key)
 {
     NSMutableArray<SGNTouchControl *> *_controls;
     NSMapTable<UITouch *, SGNTouchControl *> *_held; // the control each finger holds
+    BOOL _race;                                      // the race buttons are shown (else the menu buttons)
 }
 - (instancetype)initWithFrame:(CGRect)frame
 {
@@ -60,23 +65,40 @@ void release(SDL_Scancode key)
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _controls = [NSMutableArray array];
         _held = [NSMapTable strongToStrongObjectsMapTable];
+        // Race: stunts, throttle (large) and brake on the left; steering on the right; pause at the top
+        // centre, turbo at the top right. Menus: the D-pad on the left, back at the top centre, OK on the
+        // right. Places as fractions of the safe area (the player's own sketch) plus offsets in points.
         const struct
         {
             SDL_Scancode key;
             const char *symbol;
-            BOOL dpad;
+            BOOL race;
+            NSInteger group;
+            CGFloat fx, fy, dx, dy, radius;
         } layout[] = {
-            {SDL_SCANCODE_UP, "arrowtriangle.up.fill", YES},       {SDL_SCANCODE_DOWN, "arrowtriangle.down.fill", YES},
-            {SDL_SCANCODE_LEFT, "arrowtriangle.left.fill", YES},   {SDL_SCANCODE_RIGHT, "arrowtriangle.right.fill", YES},
-            {SDL_SCANCODE_UP, "pedal.accelerator.fill", NO},       {SDL_SCANCODE_DOWN, "pedal.brake.fill", NO},
-            {SDL_SCANCODE_LCTRL, "bolt.fill", NO},                 {SDL_SCANCODE_LSHIFT, "sparkles", NO},
-            {SDL_SCANCODE_RETURN, "checkmark", NO},                {SDL_SCANCODE_ESCAPE, "pause.fill", NO},
+            {SDL_SCANCODE_LSHIFT, "sparkles", YES, 0, 0.17, 0.10, 0, 0, 34},
+            {SDL_SCANCODE_UP, "pedal.accelerator.fill", YES, 0, 0.15, 0.42, 0, 0, 62},
+            {SDL_SCANCODE_DOWN, "pedal.brake.fill", YES, 0, 0.31, 0.72, 0, 0, 46},
+            {SDL_SCANCODE_LEFT, "arrowtriangle.left.fill", YES, 1, 0.68, 0.58, 0, 0, 52},
+            {SDL_SCANCODE_RIGHT, "arrowtriangle.right.fill", YES, 1, 0.90, 0.62, 0, 0, 52},
+            {SDL_SCANCODE_ESCAPE, "pause.fill", YES, 0, 0.56, 0.20, 0, 0, 30},
+            {SDL_SCANCODE_LCTRL, "bolt.fill", YES, 0, 0.92, 0.12, 0, 0, 38},
+            {SDL_SCANCODE_UP, "arrowtriangle.up.fill", NO, 2, 0.18, 0.58, 0, -64, 34},
+            {SDL_SCANCODE_DOWN, "arrowtriangle.down.fill", NO, 2, 0.18, 0.58, 0, 64, 34},
+            {SDL_SCANCODE_LEFT, "arrowtriangle.left.fill", NO, 2, 0.18, 0.58, -64, 0, 34},
+            {SDL_SCANCODE_RIGHT, "arrowtriangle.right.fill", NO, 2, 0.18, 0.58, 64, 0, 34},
+            {SDL_SCANCODE_ESCAPE, "arrow.uturn.backward", NO, 0, 0.54, 0.16, 0, 0, 32},
+            {SDL_SCANCODE_RETURN, "checkmark", NO, 0, 0.78, 0.60, 0, 0, 46},
         };
         for (const auto &l : layout)
         {
             SGNTouchControl *c = [SGNTouchControl new];
             c.key = l.key;
-            c.dpad = l.dpad;
+            c.race = l.race;
+            c.group = l.group;
+            c.fraction = CGPointMake(l.fx, l.fy);
+            c.offset = CGPointMake(l.dx, l.dy);
+            c.radius = l.radius;
             c.disc = [CAShapeLayer layer];
             c.disc.fillColor = [UIColor colorWithWhite:0.1 alpha:0.35].CGColor;
             c.disc.strokeColor = [UIColor colorWithWhite:1 alpha:0.55].CGColor;
@@ -94,8 +116,25 @@ void release(SDL_Scancode key)
             [self.layer addSublayer:c.icon];
             [_controls addObject:c];
         }
+        [self showLayout];
     }
     return self;
+}
+- (void)showLayout
+{
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (SGNTouchControl *c in _controls)
+        c.disc.hidden = c.icon.hidden = c.race != _race;
+    [CATransaction commit];
+}
+- (void)setRace:(BOOL)race
+{
+    if (race == _race)
+        return;
+    [self releaseAll]; // no key stays held by a button that goes away
+    _race = race;
+    [self showLayout];
 }
 - (void)layoutSubviews
 {
@@ -104,36 +143,28 @@ void release(SDL_Scancode key)
     const UIEdgeInsets safe = self.safeAreaInsets;
     const CGFloat left = MAX(safe.left, 16) + 16, right = size.width - MAX(safe.right, 16) - 16;
     const CGFloat bottom = size.height - MAX(safe.bottom, 12) - 12, top = MAX(safe.top, 12) + 12;
-    // D-pad bottom left; pedals, turbo and stunts bottom right; pause at the top left; OK on the
-    // right below the race's TIME / REC / LAP boxes.
-    const CGFloat pad = 34, step = 60;
-    const CGPoint dpad = CGPointMake(left + step + pad, bottom - step - pad);
-    const CGPoint places[] = {
-        {dpad.x, dpad.y - step}, {dpad.x, dpad.y + step}, {dpad.x - step, dpad.y}, {dpad.x + step, dpad.y},
-        {right - 52, bottom - 52},  {right - 160, bottom - 40}, {right - 52, bottom - 170},
-        {right - 150, bottom - 130}, {right - 34, top + 100},   {left + 34, top + 34},
-    };
-    const CGFloat radii[] = {pad, pad, pad, pad, 52, 40, 36, 36, 30, 30};
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (NSUInteger i = 0; i < _controls.count; ++i)
+    for (SGNTouchControl *c in _controls)
     {
-        SGNTouchControl *c = _controls[i];
-        c.center = places[i];
-        c.radius = radii[i];
+        // Inside the safe area whatever the fraction: the whole disc stays on the screen.
+        const CGFloat x = left + c.fraction.x * (right - left) + c.offset.x;
+        const CGFloat y = top + c.fraction.y * (bottom - top) + c.offset.y;
+        c.center = CGPointMake(MIN(MAX(x, left + c.radius), right - c.radius),
+                               MIN(MAX(y, top + c.radius), bottom - c.radius));
         const CGRect box = CGRectMake(c.center.x - c.radius, c.center.y - c.radius, 2 * c.radius, 2 * c.radius);
         c.disc.path = [UIBezierPath bezierPathWithOvalInRect:box].CGPath;
         c.icon.frame = CGRectInset(box, c.radius * 0.45, c.radius * 0.45);
     }
     [CATransaction commit];
 }
-- (SGNTouchControl *)controlAt:(CGPoint)p dpadOnly:(BOOL)dpadOnly
+- (SGNTouchControl *)controlAt:(CGPoint)p group:(NSInteger)group
 {
     SGNTouchControl *best = nil;
     CGFloat best_distance = CGFLOAT_MAX;
     for (SGNTouchControl *c in _controls)
     {
-        if (dpadOnly && !c.dpad)
+        if (c.race != _race || (group != 0 && c.group != group))
             continue;
         const CGFloat distance = hypot(p.x - c.center.x, p.y - c.center.y);
         // A little beyond the disc still counts: fingers are wider than they look.
@@ -147,7 +178,7 @@ void release(SDL_Scancode key)
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event
 {
-    return [self controlAt:point dpadOnly:NO] != nil; // elsewhere the touch goes to the game's view
+    return [self controlAt:point group:0] != nil; // elsewhere the touch goes to the game's view
 }
 - (void)show:(SGNTouchControl *)c pressed:(BOOL)pressed
 {
@@ -174,16 +205,16 @@ void release(SDL_Scancode key)
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
 {
     for (UITouch *t in touches)
-        [self hold:[self controlAt:[t locationInView:self] dpadOnly:NO] forTouch:t];
+        [self hold:[self controlAt:[t locationInView:self] group:0] forTouch:t];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
 {
     for (UITouch *t in touches)
     {
         SGNTouchControl *held = [_held objectForKey:t];
-        if (held.dpad) // sliding over the D-pad changes direction; other buttons stay held
+        if (held.group != 0) // sliding over the D-pad or the steering changes direction; others stay held
         {
-            SGNTouchControl *now = [self controlAt:[t locationInView:self] dpadOnly:YES];
+            SGNTouchControl *now = [self controlAt:[t locationInView:self] group:held.group];
             if (now)
                 [self hold:now forTouch:t];
         }
@@ -278,6 +309,9 @@ void update_touch_controls_visibility() noexcept
     if (!CGSizeEqualToSize(overlay.frame.size, overlay.superview.bounds.size))
         overlay.frame = overlay.superview.bounds;
     [overlay layoutIfNeeded];
+    // The race buttons while a race runs (not paused), the menu buttons otherwise.
+    [overlay setRace:touch_race_frame];
+    touch_race_frame = false;
     const bool controller = controller_in_use && SDL_HasJoystick();
     if (overlay.hidden == controller)
         return;

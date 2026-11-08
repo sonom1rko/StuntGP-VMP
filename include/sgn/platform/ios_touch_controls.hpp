@@ -1,8 +1,10 @@
 #pragma once
 // NEW, iOS port: on-screen touch controls. A UIKit view over the game's window
-// holds the keys of the game's keyboard controls while a finger is on them:
-// arrows (steering, throttle, brake, menus), Ctrl (turbo), Shift (stunts),
-// Return (OK, horn) and Escape (pause, back). The view hides while a game
+// holds the keys of the game's keyboard controls while a finger is on them.
+// In a race (not paused): stunts (Shift), throttle (Up) and brake (Down) on the
+// left, steering (Left/Right) on the right, pause (Escape) at the top centre and
+// turbo (Ctrl) at the top right. In the menus: the D-pad (arrows) on the left,
+// back (Escape) at the top centre and OK (Return) on the right. The view hides while a game
 // controller is in use (a button or the D-pad pressed) and comes back at the next
 // touch on the screen. Owner (main) thread only.
 #include <SDL3/SDL.h>

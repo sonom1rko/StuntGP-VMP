@@ -1,5 +1,6 @@
 #include "sgn/source_core_race_update.hpp"
 #include "sgn/lan_race_bridge.hpp"
+#include "sgn/platform/touch_controls_state.hpp"
 #include "sgn/source_audio_region.hpp"
 #include "sgn/source_race_lifecycle.hpp"
 #include "sgn/source_camera_dispatch.hpp"
@@ -90,6 +91,8 @@ class CoreOuterCalls final
         if (result.status != SourceInputStatus::completed)
             return result.physical_slot;
         lan_capture_local_controls(world()); // NEW (LAN lockstep): no effect outside a LAN race
+        // NEW (iOS touch controls): a race frame not paused shows the race buttons.
+        sgn::platform::touch_race_frame = session_pause_gate_view(world()).frame_pause != 1u;
         return std::nullopt;
     }
     // NEW (LAN lockstep): the other PC's controls for the next step are missing.

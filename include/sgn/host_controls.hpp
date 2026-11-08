@@ -27,7 +27,7 @@ bool uses_stick(unsigned bank, unsigned action);
 // <root>/settings/stuntgp-controls.cfg
 std::filesystem::path default_path(const std::filesystem::path &game_root);
 // The saved profiles over the original ones; a missing or damaged file leaves
-// them as they are. Also sets the touch aliases (see touch_key_alias.hpp).
+// them as they are. Also sets the touch aliases (see touch_controls_state.hpp).
 void load(retail::SourceInputProfiles &, const std::filesystem::path &);
 bool save(const retail::SourceInputProfiles &, unsigned keyboard_profile, const std::filesystem::path &);
 // Every profile back to the original game's.
