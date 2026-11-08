@@ -39,10 +39,10 @@ std::uint32_t initialize_frontend_language_catalog(FrontendLanguageCatalogViews,
 // It preserves a borrowed name pointer across later table changes, not a copy.
 // The tag alone denotes the existing empty sentinel at source6087A4.
 inline constexpr std::uint32_t frontend_catalog_text_tag = 0x80000000u;
-// NEW (host texts, not in the 2001 game): text IDs frontend_host_text_first..+15
+// NEW (host texts, not in the 2001 game): text IDs frontend_host_text_first..+31
 // resolve to 64-byte NUL-terminated Latin-1 slots the host writes (LAN menu).
 inline constexpr std::uint32_t frontend_host_text_tag = 0x40000000u;
-inline constexpr std::uint32_t frontend_host_text_first = 0x8000u, frontend_host_text_count = 16u,
+inline constexpr std::uint32_t frontend_host_text_first = 0x8000u, frontend_host_text_count = 32u,
                                frontend_host_text_bytes = 64u;
 struct FrontendLanguageTextIdentity
 {

@@ -107,10 +107,15 @@ class Session
     {
         return joining_ && !connected_;
     }
-    // The host closed the game (or went silent): back to the list.
+    // The host closed the game (or went silent, or removed this player): back to the list.
     bool host_left() const noexcept
     {
         return host_left_;
+    }
+    // The host removed this player from its lobby.
+    bool kicked() const noexcept
+    {
+        return kicked_;
     }
     const std::string &host_name() const noexcept
     {
@@ -153,6 +158,9 @@ class Session
     // Host: two or more players and all of them READY.
     bool all_ready() const noexcept;
     void close_lobby(); // host
+    // Host: removes a joined player from the open lobby; that PC cannot join
+    // this lobby again. `name` guards against a lobby that changed meanwhile.
+    bool kick(unsigned index, const std::string &name);
     // Host: back to the lobby before the first race; everyone READY again.
     void reopen_lobby();
     // A random arcade name (three letters A..Z).
@@ -176,7 +184,7 @@ class Session
     // Joined PC: the error the host's leaving showed is acknowledged; the list comes back.
     void acknowledge_host_left() noexcept
     {
-        host_left_ = false;
+        host_left_ = kicked_ = false;
     }
 
     // ---- races
@@ -273,7 +281,7 @@ class Session
 
     // client
     std::vector<HostEntry> hosts_;
-    bool joining_{}, host_left_{};
+    bool joining_{}, host_left_{}, kicked_{};
     std::array<std::uint8_t, 32> host_address_{};
     unsigned host_address_size_{};
     std::string host_name_;
@@ -283,6 +291,7 @@ class Session
     // host
     std::uint32_t host_id_{};
     std::vector<Peer> peers_; // peers_[i] is players_[i + 1]
+    std::vector<std::array<std::uint8_t, 32>> banned_; // kicked PCs' addresses, for this hosting
 
     // lobby
     std::vector<LobbyPlayer> players_;

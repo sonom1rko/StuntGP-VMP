@@ -50,8 +50,8 @@ auto text_tail(FrontendState &f, W identity)
     if (identity == frontend_catalog_text_tag)
         return f.source.source_bytes(0x6087a4, 4);
     // NEW (host texts): a host text slot, as the menu texts resolve it.
-    if ((identity & ~0xfu) == frontend_host_text_tag)
-        return std::span{f.source.host_texts}.subspan((identity & 0xfu) * frontend_host_text_bytes,
+    if ((identity & ~0x1fu) == frontend_host_text_tag)
+        return std::span{f.source.host_texts}.subspan((identity & 0x1fu) * frontend_host_text_bytes,
                                                       frontend_host_text_bytes);
     if ((identity & frontend_catalog_text_tag) != 0)
     {

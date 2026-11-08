@@ -530,7 +530,7 @@ struct FrontendSourceStorage
     std::uint32_t language_input_identity{}; // 6087A0, retained resource owner's identity
     std::uint32_t language_empty_sentinel{}; // 6087A4, pinned PE zero
     // NEW (host texts): frontend_host_text_count Latin-1 slots of 64 bytes.
-    std::array<std::uint8_t, 16 * 64> host_texts{};
+    std::array<std::uint8_t, 32 * 64> host_texts{};
     // NEW (LAN menu): the multiplayer page rows with the LAN rows, at a host address.
     static constexpr std::uint32_t host_multi_rows_base = 0x7e240000u;
     std::array<std::uint32_t, 48> host_multi_rows{};

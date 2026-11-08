@@ -37,7 +37,8 @@ enum : std::uint8_t
     race_end = 5, // both: race id
     bye = 6,
     discover = 7, // client broadcast: who hosts?
-    offer = 8     // host -> client: id (4), name (32), players (1)
+    offer = 8,    // host -> client: id (4), name (32), players (1)
+    kicked_packet = 9 // host -> client: removed from the lobby
 };
 constexpr std::size_t name_bytes = 32, entry_bytes = 1 + 4 + 32, inputs_header = 6 + 4 + 1 + 4 + 8 + 1;
 constexpr double host_forget_seconds = 3.0, join_give_up_seconds = 5.0;
@@ -248,9 +249,10 @@ void Session::stop()
     socket_ = -1;
     role_ = Role::none;
     session_open = race_running = false;
-    connected_ = cancelled_ = joining_ = host_left_ = false;
+    connected_ = cancelled_ = joining_ = host_left_ = kicked_ = false;
     hosts_.clear();
     peers_.clear();
+    banned_.clear();
     players_.clear();
     host_address_size_ = 0;
     host_name_.clear();
@@ -364,6 +366,21 @@ void Session::set_car(std::uint8_t car)
 bool Session::all_cars_chosen() const noexcept
 {
     return std::all_of(players_.begin(), players_.end(), [](const LobbyPlayer &p) { return !p.present || p.car != 0; });
+}
+bool Session::kick(unsigned index, const std::string &name)
+{
+    if (role_ != Role::host || !lobby_open_ || index == 0 || index >= players_.size() || players_[index].name != name)
+        return false;
+    auto &peer = peers_[index - 1];
+    std::uint8_t packet[8];
+    const auto n = header(packet, kicked_packet);
+    for (int i = 0; i < 3; ++i)
+        send_to(packet, n, peer.address.data(), peer.size);
+    std::array<std::uint8_t, 32> address{};
+    std::memcpy(address.data(), peer.address.data(), std::min<std::size_t>(peer.size, address.size()));
+    banned_.push_back(address);
+    drop_player(index, "was kicked");
+    return true;
 }
 void Session::reopen_lobby()
 {
@@ -574,7 +591,17 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
         {
             if (index == 0)
             {
-                if (!lobby_open_ || players_.size() >= max_players || from_size > sizeof(Peer::address))
+                if (from_size > sizeof(Peer::address))
+                    return;
+                std::array<std::uint8_t, 32> address{};
+                std::memcpy(address.data(), from, from_size);
+                if (std::find(banned_.begin(), banned_.end(), address) != banned_.end())
+                {
+                    std::uint8_t packet[8]; // a kicked PC asking again: tell it again
+                    send_to(packet, header(packet, kicked_packet), from, from_size);
+                    return;
+                }
+                if (!lobby_open_ || players_.size() >= max_players)
                     return;
                 Peer peer;
                 std::memcpy(peer.address.data(), from, from_size);
@@ -659,10 +686,21 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
         }
         return;
     }
+    if (type == kicked_packet && joining_)
+    {
+        lose_host("removed this player");
+        kicked_ = true;
+        return;
+    }
     if (!connected_)
         return;
     if (type == bye)
         lose_host("closed the game");
+    else if (type == kicked_packet)
+    {
+        lose_host("removed this player");
+        kicked_ = true;
+    }
     else if (type == race && size >= 6 + 11 + roster_bytes + max_players * 4)
     {
         RaceSetup setup;

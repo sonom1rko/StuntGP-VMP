@@ -5,6 +5,7 @@
 #include "sgn/source_frontend_packed_word.hpp"
 #include "sgn/host_graphics_menu_model.hpp"
 #include "sgn/lan_session.hpp"
+#include "sgn/retail_frontend_language.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/frontend_page_words.hpp"
 #include <bit>
@@ -52,9 +53,12 @@ std::u8string u8(const std::string &text)
 // ---- The page's buttons: a MenuText (43C860/43C980) on a host copy of the
 // multiplayer page's descriptor 488168, with rows in the style of the Options
 // rows (box style 1, no sprites) whose texts are host text slots 4..15.
-constexpr W descriptor_words = 11, rows_offset = 0x40, row_capacity = 6;
-constexpr W child_word = 0x14, layout_word = 0x18, name_page_word = 0x1c, shown_word = 0x20, page_bytes = 0x24;
-constexpr W mode_id = 100, ready_id = 101, name_id = 102, disabled_id = 0xffffffffu;
+constexpr W descriptor_words = 11, rows_offset = 0x40, row_capacity = 8;
+constexpr W child_word = 0x14, layout_word = 0x18, name_page_word = 0x1c, shown_word = 0x20, kick_word = 0x24,
+            page_bytes = 0x28;
+constexpr W mode_id = 100, ready_id = 101, name_id = 102, player_id = 200, disabled_id = 0xffffffffu;
+constexpr W kick_slot = 28; // the kick confirmation's two lines (message page 38)
+std::string kick_name; // the player the confirmation names (owner thread)
 constexpr W first_slot = 4;
 W lan_rows()
 {
@@ -89,7 +93,19 @@ W buttons(FrontendState &f, std::vector<Button> &out)
         out.push_back({name_id,
                        std::u8string(lan_string(f, 19)) + (lan.initials().empty() ? u8"---" : u8(lan.initials())),
                        std::u8string(lan_string(f, 22))});
-        return 0x300 | (host ? 0x10u : 0u);
+        if (!host)
+            return 0x300;
+        // The host: every player as a button (its own disabled); ENTER kicks.
+        const auto &players = lan.players();
+        for (W i = 0; i < players.size(); ++i)
+        {
+            const auto &p = players[i];
+            const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials) + u8" - " + upper(p.name);
+            out.push_back({i == 0 ? disabled_id : player_id + i,
+                           name + u8"   " + std::u8string(lan_string(f, p.ready ? 13 : 14)),
+                           std::u8string(lan_string(f, 27)), p.ready ? green : soft});
+        }
+        return 0x3100 | W(players.size());
     }
     if (lan.joining())
         return 0x200;
@@ -174,9 +190,16 @@ void draw_texts(FrontendState &f, Buffer &buffer)
         const auto title = host ? upper(lan::Session::machine_name()) + u8"   " + u8(lan.local_address())
                                 : upper(lan.host_name());
         text_line(f, buffer, 95, title, soft);
-        // The players, under the buttons: green when READY (or, while the
-        // TOURNAMENT cars are chosen, once chosen), grey once gone.
+        // The players, under the buttons (the host has them as buttons in the
+        // lobby): green when READY (or, while the TOURNAMENT cars are chosen,
+        // once chosen), grey once gone.
         const auto &players = lan.players();
+        if (host && lan.lobby_open())
+        {
+            if (players.size() < 2)
+                text_line(f, buffer, 125, lan_string(f, 4), white);
+            return;
+        }
         const bool cars = !lan.lobby_open() && lan.car_choice_open();
         const float first = lan.lobby_open() ? 306.0f : 190.0f;
         for (unsigned i = 0; i < players.size(); ++i)
@@ -286,6 +309,13 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
     {
     case 1:
         lan.poll();
+        if (const auto kicked = page_word(f, page, kick_word))
+        {
+            // Back from the kick confirmation: ENTER (5E3B48 0) kicks, ESC keeps the player.
+            set_page_word(f, page, kick_word, 0);
+            if (source_word(f, 0x5e3b48) == 0)
+                (void)lan.kick(kicked, kick_name);
+        }
         if (page_word(f, page, name_page_word) != 0)
         {
             // Back from the name page (9): its initials, unless left with ESC (5E3A30).
@@ -348,6 +378,25 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
             source_word(f, 0x5ff4a0) = source_word(f, 0x5e37a4);
             set_page_word(f, page, name_page_word, 1);
             (void)push_frontend_page_43dfa0(f, 8, 9, factory, pages, music);
+        }
+        else if (host && id > player_id && id - player_id < lan.players().size())
+        {
+            // The original message page (38) asks before the kick.
+            const auto index = id - player_id;
+            const auto &p = lan.players()[index];
+            kick_name = p.name;
+            const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials);
+            slot_text(f, kick_slot, std::u8string(lan_string(f, 24)) + name + u8"?");
+            slot_text(f, kick_slot + 1u, lan_string(f, 25));
+            source_word(f, 0x5e3b4c) = 0x5f;
+            source_word(f, 0x5e3b50) = 0xffffffffu;
+            source_word(f, 0x5e3b54) = frontend_host_text_tag | kick_slot;
+            source_word(f, 0x5e3b58) = 0xffc8c8ffu;
+            source_word(f, 0x5e3b5c) = frontend_host_text_tag | (kick_slot + 1u);
+            source_word(f, 0x5e3bf0) = 2;
+            source_word(f, 0x5e3b48) = 0;
+            set_page_word(f, page, kick_word, index);
+            (void)push_frontend_page_43dfa0(f, 45, 38, factory, pages, music);
         }
         else if (!host && !lan.connected() && !lan.joining() && id < lan.hosts().size())
             lan.join(id);

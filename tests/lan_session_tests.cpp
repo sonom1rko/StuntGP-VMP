@@ -67,6 +67,26 @@ try
           "second PC joined, every lobby lists three");
     check(a.local_index() == 1 && b.local_index() == 2 && b.host_name() == Session::machine_name(), "lobby order");
 
+    // The host removes a player from the lobby; that PC cannot join it again.
+    {
+        Session c;
+        c.start_client();
+        check(pump({&host, &a, &b, &c}, [&] { return !c.hosts().empty(); }), "a fourth PC lists the host");
+        c.join(0);
+        check(pump({&host, &a, &b, &c}, [&] { return c.connected() && host.players().size() == 4; }), "fourth PC joined");
+        check(!host.kick(3, "someone else"), "a kick names the player it means");
+        check(host.kick(3, host.players()[3].name), "kick");
+        check(pump({&host, &a, &b, &c}, [&] { return c.kicked() && a.players().size() == 3; }),
+              "the kicked PC knows, the others see three players");
+        check(!c.connected() && c.host_left(), "kicked: back to the list");
+        c.acknowledge_host_left();
+        check(pump({&host, &a, &b, &c}, [&] { return !c.hosts().empty(); }), "listed again");
+        c.join(0);
+        check(pump({&host, &a, &b, &c}, [&] { return c.kicked(); }) && host.players().size() == 3,
+              "a kicked PC cannot join again");
+        c.stop();
+    }
+
     // Arcade names travel both ways and show in every lobby.
     a.set_initials("ABC");
     host.set_initials("XYZW"); // at most three letters

@@ -164,7 +164,7 @@ void show_host_left(FrontendState &f, const std::function<void(W, W)> &push)
     };
     put(f, 0x5e3b4c, 0x5f);
     put(f, 0x5e3b50, 0xffff8080);
-    put(f, 0x5e3b54, slot(15, host_graphics_menu::lan_text(language, 17)));
+    put(f, 0x5e3b54, slot(30, host_graphics_menu::lan_text(language, lan::session().kicked() ? 26 : 17)));
     put(f, 0x5e3b48, 0);
     put(f, 0x5e3bf0, 1);
     put(f, 0x5ff4a0, read(f, 0x5e37a4));

@@ -298,8 +298,9 @@ struct Language
     // searching, connected and waiting for the host, ESC to cancel, no game
     // found yet, ENTER to join, connecting, QUICK RACE, TOURNAMENT, READY,
     // NOT READY, ENTER: READY, UP/DOWN: MODE, the host closed the game,
-    // "MODE: ", "NAME: ", mode help, READY help, name help, waiting for the cars.
-    std::array<std::u8string_view, 24> lan;
+    // "MODE: ", "NAME: ", mode help, READY help, name help, waiting for the
+    // cars, "KICK " (+ name + "?"), kick confirmation keys, kicked, kick help.
+    std::array<std::u8string_view, 28> lan;
 };
 namespace
 {
@@ -352,7 +353,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Documentation, General Help, and fun: Trickstart Community"},
      u8"In the menus",
      u8"Racing",
-     {u8"HOST LAN", u8"Host a race for up to four players on the local network.", u8"JOIN LAN", u8"Join a race hosted on the local network.", u8"WAITING FOR PLAYERS...", u8"SEARCHING FOR A LAN GAME...", u8"CONNECTED - WAITING FOR THE HOST", u8"ESC TO CANCEL", u8"NO GAME FOUND YET", u8"ENTER TO JOIN", u8"CONNECTING...", u8"QUICK RACE", u8"TOURNAMENT", u8"READY", u8"NOT READY", u8"ENTER: READY", u8"UP/DOWN: MODE", u8"THE HOST HAS CLOSED THE GAME", u8"MODE: ", u8"NAME: ", u8"Press ENTER or LEFT/RIGHT to change the mode.", u8"Press ENTER when you are ready.", u8"Choose your three-letter name.", u8"WAITING FOR EVERYONE TO CHOOSE A CAR"}},
+     {u8"HOST LAN", u8"Host a race for up to four players on the local network.", u8"JOIN LAN", u8"Join a race hosted on the local network.", u8"WAITING FOR PLAYERS...", u8"SEARCHING FOR A LAN GAME...", u8"CONNECTED - WAITING FOR THE HOST", u8"ESC TO CANCEL", u8"NO GAME FOUND YET", u8"ENTER TO JOIN", u8"CONNECTING...", u8"QUICK RACE", u8"TOURNAMENT", u8"READY", u8"NOT READY", u8"ENTER: READY", u8"UP/DOWN: MODE", u8"THE HOST HAS CLOSED THE GAME", u8"MODE: ", u8"NAME: ", u8"Press ENTER or LEFT/RIGHT to change the mode.", u8"Press ENTER when you are ready.", u8"Choose your three-letter name.", u8"WAITING FOR EVERYONE TO CHOOSE A CAR", u8"KICK ", u8"ENTER: KICK   ESC: CANCEL", u8"YOU HAVE BEEN KICKED FROM THE GAME", u8"Press ENTER to kick this player."}},
     {u8"Nederlands",
      u8"GRAFISCHE OPTIES",
      u8"Pas moderne beeld- en kwaliteitsinstellingen aan.",
@@ -401,7 +402,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Documentatie, algemene hulp en plezier: Trickstart Community"},
      u8"In de menu's",
      u8"Aan het racen",
-     {u8"LAN HOSTEN", u8"Host een race voor maximaal vier spelers op het lokale netwerk.", u8"LAN DEELNEMEN", u8"Neem deel aan een race op het lokale netwerk.", u8"WACHTEN OP SPELERS...", u8"LAN-SPEL ZOEKEN...", u8"VERBONDEN - WACHTEN OP DE HOST", u8"ESC OM TE ANNULEREN", u8"NOG GEEN SPEL GEVONDEN", u8"ENTER OM DEEL TE NEMEN", u8"VERBINDEN...", u8"SNELLE RACE", u8"TOERNOOI", u8"KLAAR", u8"NIET KLAAR", u8"ENTER: KLAAR", u8"OMHOOG/OMLAAG: MODUS", u8"DE HOST HEEFT HET SPEL GESLOTEN", u8"MODUS: ", u8"NAAM: ", u8"Druk op ENTER of LINKS/RECHTS om de modus te wijzigen.", u8"Druk op ENTER als je klaar bent.", u8"Kies je naam van drie letters.", u8"WACHTEN TOT IEDEREEN EEN AUTO KIEST"}},
+     {u8"LAN HOSTEN", u8"Host een race voor maximaal vier spelers op het lokale netwerk.", u8"LAN DEELNEMEN", u8"Neem deel aan een race op het lokale netwerk.", u8"WACHTEN OP SPELERS...", u8"LAN-SPEL ZOEKEN...", u8"VERBONDEN - WACHTEN OP DE HOST", u8"ESC OM TE ANNULEREN", u8"NOG GEEN SPEL GEVONDEN", u8"ENTER OM DEEL TE NEMEN", u8"VERBINDEN...", u8"SNELLE RACE", u8"TOERNOOI", u8"KLAAR", u8"NIET KLAAR", u8"ENTER: KLAAR", u8"OMHOOG/OMLAAG: MODUS", u8"DE HOST HEEFT HET SPEL GESLOTEN", u8"MODUS: ", u8"NAAM: ", u8"Druk op ENTER of LINKS/RECHTS om de modus te wijzigen.", u8"Druk op ENTER als je klaar bent.", u8"Kies je naam van drie letters.", u8"WACHTEN TOT IEDEREEN EEN AUTO KIEST", u8"VERWIJDEREN: ", u8"ENTER: VERWIJDEREN   ESC: ANNULEREN", u8"JE BENT UIT HET SPEL VERWIJDERD", u8"Druk op ENTER om deze speler te verwijderen."}},
     {u8"Deutsch",
      u8"GRAFIK",
      u8"Moderne Grafik- und Bildqualität einstellen.",
@@ -450,7 +451,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Dokumentation, allgemeine Hilfe und Spaß: Trickstart Community"},
      u8"In den Menüs",
      u8"Im Rennen",
-     {u8"LAN HOSTEN", u8"Ein Rennen für bis zu vier Spieler im lokalen Netzwerk hosten.", u8"LAN BEITRETEN", u8"Einem Rennen im lokalen Netzwerk beitreten.", u8"WARTE AUF SPIELER...", u8"SUCHE LAN-SPIEL...", u8"VERBUNDEN - WARTE AUF DEN HOST", u8"ESC ZUM ABBRECHEN", u8"NOCH KEIN SPIEL GEFUNDEN", u8"ENTER ZUM BEITRETEN", u8"VERBINDE...", u8"SCHNELLES RENNEN", u8"TURNIER", u8"BEREIT", u8"NICHT BEREIT", u8"ENTER: BEREIT", u8"HOCH/RUNTER: MODUS", u8"DER HOST HAT DAS SPIEL BEENDET", u8"MODUS: ", u8"NAME: ", u8"ENTER oder LINKS/RECHTS ändert den Modus.", u8"Drücke ENTER, wenn du bereit bist.", u8"Wähle deinen Namen aus drei Buchstaben.", u8"WARTE, BIS ALLE EIN AUTO GEWÄHLT HABEN"}},
+     {u8"LAN HOSTEN", u8"Ein Rennen für bis zu vier Spieler im lokalen Netzwerk hosten.", u8"LAN BEITRETEN", u8"Einem Rennen im lokalen Netzwerk beitreten.", u8"WARTE AUF SPIELER...", u8"SUCHE LAN-SPIEL...", u8"VERBUNDEN - WARTE AUF DEN HOST", u8"ESC ZUM ABBRECHEN", u8"NOCH KEIN SPIEL GEFUNDEN", u8"ENTER ZUM BEITRETEN", u8"VERBINDE...", u8"SCHNELLES RENNEN", u8"TURNIER", u8"BEREIT", u8"NICHT BEREIT", u8"ENTER: BEREIT", u8"HOCH/RUNTER: MODUS", u8"DER HOST HAT DAS SPIEL BEENDET", u8"MODUS: ", u8"NAME: ", u8"ENTER oder LINKS/RECHTS ändert den Modus.", u8"Drücke ENTER, wenn du bereit bist.", u8"Wähle deinen Namen aus drei Buchstaben.", u8"WARTE, BIS ALLE EIN AUTO GEWÄHLT HABEN", u8"RAUSWERFEN: ", u8"ENTER: RAUSWERFEN   ESC: ABBRECHEN", u8"DU WURDEST AUS DEM SPIEL GEWORFEN", u8"Drücke ENTER, um diesen Spieler rauszuwerfen."}},
     {u8"Svenska",
      u8"GRAFIK",
      u8"Justera moderna inställningar för bildkvalitet.",
@@ -499,7 +500,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Dokumentation, allmän hjälp och kul: Trickstart Community"},
      u8"I menyerna",
      u8"Kör lopp",
-     {u8"VÄRD LAN", u8"Var värd för ett lopp för upp till fyra spelare i det lokala nätverket.", u8"GÅ MED I LAN", u8"Gå med i ett lopp i det lokala nätverket.", u8"VÄNTAR PÅ SPELARE...", u8"SÖKER LAN-SPEL...", u8"ANSLUTEN - VÄNTAR PÅ VÄRDEN", u8"ESC FÖR ATT AVBRYTA", u8"INGET SPEL HITTAT ÄNNU", u8"ENTER FÖR ATT GÅ MED", u8"ANSLUTER...", u8"SNABBT LOPP", u8"TURNERING", u8"REDO", u8"INTE REDO", u8"ENTER: REDO", u8"UPP/NER: LÄGE", u8"VÄRDEN HAR STÄNGT SPELET", u8"LÄGE: ", u8"NAMN: ", u8"Tryck ENTER eller VÄNSTER/HÖGER för att byta läge.", u8"Tryck ENTER när du är redo.", u8"Välj ditt namn med tre bokstäver.", u8"VÄNTAR PÅ ATT ALLA VÄLJER BIL"}},
+     {u8"VÄRD LAN", u8"Var värd för ett lopp för upp till fyra spelare i det lokala nätverket.", u8"GÅ MED I LAN", u8"Gå med i ett lopp i det lokala nätverket.", u8"VÄNTAR PÅ SPELARE...", u8"SÖKER LAN-SPEL...", u8"ANSLUTEN - VÄNTAR PÅ VÄRDEN", u8"ESC FÖR ATT AVBRYTA", u8"INGET SPEL HITTAT ÄNNU", u8"ENTER FÖR ATT GÅ MED", u8"ANSLUTER...", u8"SNABBT LOPP", u8"TURNERING", u8"REDO", u8"INTE REDO", u8"ENTER: REDO", u8"UPP/NER: LÄGE", u8"VÄRDEN HAR STÄNGT SPELET", u8"LÄGE: ", u8"NAMN: ", u8"Tryck ENTER eller VÄNSTER/HÖGER för att byta läge.", u8"Tryck ENTER när du är redo.", u8"Välj ditt namn med tre bokstäver.", u8"VÄNTAR PÅ ATT ALLA VÄLJER BIL", u8"SPARKA ", u8"ENTER: SPARKA   ESC: AVBRYT", u8"DU HAR SPARKATS FRÅN SPELET", u8"Tryck ENTER för att sparka den här spelaren."}},
     {u8"Italiano",
      u8"GRAFICA",
      u8"Per regolare le opzioni moderne di qualità grafica.",
@@ -548,7 +549,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Documentazione, aiuto generale e divertimento: Trickstart Community"},
      u8"Nei menu",
      u8"In gara",
-     {u8"OSPITA LAN", u8"Ospita una gara fino a quattro giocatori sulla rete locale.", u8"UNISCITI LAN", u8"Partecipa a una gara ospitata sulla rete locale.", u8"IN ATTESA DI GIOCATORI...", u8"RICERCA PARTITA LAN...", u8"COLLEGATO - IN ATTESA DELL'HOST", u8"ESC PER ANNULLARE", u8"NESSUNA PARTITA TROVATA", u8"INVIO PER UNIRTI", u8"CONNESSIONE...", u8"CORSA VELOCE", u8"TORNEO", u8"PRONTO", u8"NON PRONTO", u8"INVIO: PRONTO", u8"SU/GIÙ: MODALITÀ", u8"L'HOST HA CHIUSO LA PARTITA", u8"MODALITÀ: ", u8"NOME: ", u8"Premi INVIO o SINISTRA/DESTRA per cambiare modalità.", u8"Premi INVIO quando sei pronto.", u8"Scegli il tuo nome di tre lettere.", u8"IN ATTESA CHE TUTTI SCELGANO L'AUTO"}},
+     {u8"OSPITA LAN", u8"Ospita una gara fino a quattro giocatori sulla rete locale.", u8"UNISCITI LAN", u8"Partecipa a una gara ospitata sulla rete locale.", u8"IN ATTESA DI GIOCATORI...", u8"RICERCA PARTITA LAN...", u8"COLLEGATO - IN ATTESA DELL'HOST", u8"ESC PER ANNULLARE", u8"NESSUNA PARTITA TROVATA", u8"INVIO PER UNIRTI", u8"CONNESSIONE...", u8"CORSA VELOCE", u8"TORNEO", u8"PRONTO", u8"NON PRONTO", u8"INVIO: PRONTO", u8"SU/GIÙ: MODALITÀ", u8"L'HOST HA CHIUSO LA PARTITA", u8"MODALITÀ: ", u8"NOME: ", u8"Premi INVIO o SINISTRA/DESTRA per cambiare modalità.", u8"Premi INVIO quando sei pronto.", u8"Scegli il tuo nome di tre lettere.", u8"IN ATTESA CHE TUTTI SCELGANO L'AUTO", u8"ESPELLERE ", u8"INVIO: ESPELLI   ESC: ANNULLA", u8"SEI STATO ESPULSO DALLA PARTITA", u8"Premi INVIO per espellere questo giocatore."}},
     {u8"Espanol",
      u8"GRÁFICOS",
      u8"Ajustar las opciones modernas de calidad gráfica.",
@@ -597,7 +598,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Documentación, ayuda general y diversión: Trickstart Community"},
      u8"En los menús",
      u8"En carrera",
-     {u8"CREAR LAN", u8"Crea una carrera de hasta cuatro jugadores en la red local.", u8"UNIRSE A LAN", u8"Únete a una carrera en la red local.", u8"ESPERANDO JUGADORES...", u8"BUSCANDO PARTIDA LAN...", u8"CONECTADO - ESPERANDO AL ANFITRIÓN", u8"ESC PARA CANCELAR", u8"NINGUNA PARTIDA ENCONTRADA", u8"INTRO PARA UNIRTE", u8"CONECTANDO...", u8"CARRERA RÁPIDA", u8"TORNEO", u8"LISTO", u8"NO LISTO", u8"INTRO: LISTO", u8"ARRIBA/ABAJO: MODO", u8"EL ANFITRIÓN HA CERRADO LA PARTIDA", u8"MODO: ", u8"NOMBRE: ", u8"Pulsa INTRO o IZQUIERDA/DERECHA para cambiar el modo.", u8"Pulsa INTRO cuando estés listo.", u8"Elige tu nombre de tres letras.", u8"ESPERANDO A QUE TODOS ELIJAN COCHE"}},
+     {u8"CREAR LAN", u8"Crea una carrera de hasta cuatro jugadores en la red local.", u8"UNIRSE A LAN", u8"Únete a una carrera en la red local.", u8"ESPERANDO JUGADORES...", u8"BUSCANDO PARTIDA LAN...", u8"CONECTADO - ESPERANDO AL ANFITRIÓN", u8"ESC PARA CANCELAR", u8"NINGUNA PARTIDA ENCONTRADA", u8"INTRO PARA UNIRTE", u8"CONECTANDO...", u8"CARRERA RÁPIDA", u8"TORNEO", u8"LISTO", u8"NO LISTO", u8"INTRO: LISTO", u8"ARRIBA/ABAJO: MODO", u8"EL ANFITRIÓN HA CERRADO LA PARTIDA", u8"MODO: ", u8"NOMBRE: ", u8"Pulsa INTRO o IZQUIERDA/DERECHA para cambiar el modo.", u8"Pulsa INTRO cuando estés listo.", u8"Elige tu nombre de tres letras.", u8"ESPERANDO A QUE TODOS ELIJAN COCHE", u8"EXPULSAR A ", u8"INTRO: EXPULSAR   ESC: CANCELAR", u8"TE HAN EXPULSADO DE LA PARTIDA", u8"Pulsa INTRO para expulsar a este jugador."}},
     {u8"Francais",
      u8"GRAPHISMES",
      u8"Modifiez les options modernes de qualité graphique.",
@@ -646,7 +647,7 @@ constexpr std::array<Language, 7> languages{{
       u8"Documentation, aide générale et plaisir : Trickstart Community"},
      u8"Dans les menus",
      u8"En course",
-     {u8"HÉBERGER LAN", u8"Héberger une course jusqu'à quatre joueurs sur le réseau local.", u8"REJOINDRE LAN", u8"Rejoindre une course sur le réseau local.", u8"EN ATTENTE DE JOUEURS...", u8"RECHERCHE DE PARTIE LAN...", u8"CONNECTÉ - EN ATTENTE DE L'HÔTE", u8"ÉCHAP POUR ANNULER", u8"AUCUNE PARTIE TROUVÉE", u8"ENTRÉE POUR REJOINDRE", u8"CONNEXION...", u8"COURSE RAPIDE", u8"TOURNOI", u8"PRÊT", u8"PAS PRÊT", u8"ENTRÉE : PRÊT", u8"HAUT/BAS : MODE", u8"L'HÔTE A FERMÉ LA PARTIE", u8"MODE : ", u8"NOM : ", u8"ENTRÉE ou GAUCHE/DROITE pour changer de mode.", u8"Appuie sur ENTRÉE quand tu es prêt.", u8"Choisis ton nom de trois lettres.", u8"EN ATTENTE DU CHOIX DES VOITURES"}},
+     {u8"HÉBERGER LAN", u8"Héberger une course jusqu'à quatre joueurs sur le réseau local.", u8"REJOINDRE LAN", u8"Rejoindre une course sur le réseau local.", u8"EN ATTENTE DE JOUEURS...", u8"RECHERCHE DE PARTIE LAN...", u8"CONNECTÉ - EN ATTENTE DE L'HÔTE", u8"ÉCHAP POUR ANNULER", u8"AUCUNE PARTIE TROUVÉE", u8"ENTRÉE POUR REJOINDRE", u8"CONNEXION...", u8"COURSE RAPIDE", u8"TOURNOI", u8"PRÊT", u8"PAS PRÊT", u8"ENTRÉE : PRÊT", u8"HAUT/BAS : MODE", u8"L'HÔTE A FERMÉ LA PARTIE", u8"MODE : ", u8"NOM : ", u8"ENTRÉE ou GAUCHE/DROITE pour changer de mode.", u8"Appuie sur ENTRÉE quand tu es prêt.", u8"Choisis ton nom de trois lettres.", u8"EN ATTENTE DU CHOIX DES VOITURES", u8"EXCLURE ", u8"ENTRÉE : EXCLURE   ÉCHAP : ANNULER", u8"TU AS ÉTÉ EXCLU DE LA PARTIE", u8"Appuie sur ENTRÉE pour exclure ce joueur."}},
 }};
 std::size_t index(Row row)
 {
