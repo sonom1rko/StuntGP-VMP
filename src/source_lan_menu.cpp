@@ -174,17 +174,21 @@ void draw_texts(FrontendState &f, Buffer &buffer)
         const auto title = host ? upper(lan::Session::machine_name()) + u8"   " + u8(lan.local_address())
                                 : upper(lan.host_name());
         text_line(f, buffer, 95, title, soft);
-        // The players, under the buttons: green when READY, grey once gone.
+        // The players, under the buttons: green when READY (or, while the
+        // TOURNAMENT cars are chosen, once chosen), grey once gone.
         const auto &players = lan.players();
+        const bool cars = !lan.lobby_open() && lan.car_choice_open();
         const float first = lan.lobby_open() ? 306.0f : 190.0f;
         for (unsigned i = 0; i < players.size(); ++i)
         {
             const auto &p = players[i];
             const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials) + u8" - " + upper(p.name);
-            text_line(f, buffer, first + 22.0f * float(i), name,
-                      !p.present ? grey : (lan.lobby_open() && p.ready) ? green : white);
+            const bool done = lan.lobby_open() ? p.ready : cars && p.car != 0;
+            text_line(f, buffer, first + 22.0f * float(i), name, !p.present ? grey : done ? green : white);
         }
-        if (!lan.lobby_open())
+        if (cars)
+            text_line(f, buffer, 140, lan_string(f, 23), white, 1.25f);
+        else if (!lan.lobby_open())
             text_line(f, buffer, 140, lan_string(f, 6), white, 1.25f);
         else if (players.size() < 2)
             text_line(f, buffer, 125, lan_string(f, 4), white);
@@ -199,8 +203,6 @@ void draw_texts(FrontendState &f, Buffer &buffer)
     text_line(f, buffer, 100, lan_string(f, 5), white, 1.25f);
     if (lan.hosts().empty())
         text_line(f, buffer, 220, lan_string(f, 8), grey);
-    if (lan.host_left())
-        text_line(f, buffer, 355, lan_string(f, 17), red);
 }
 } // namespace
 void refresh_lan_texts(FrontendState &f)
@@ -296,8 +298,10 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
                 lan.set_initials(initials);
             }
         }
-        // The host goes on once everyone is READY; a joined PC once the host launches a race.
-        if (host ? lan.lobby_open() && lan.all_ready() : lan.race_pending())
+        // The host goes on once everyone is READY or has chosen a car; a
+        // joined PC when the host launches a race, asks for a car or has gone.
+        if (host ? (lan.lobby_open() && lan.all_ready()) || (lan.car_choice_open() && lan.all_cars_chosen())
+                 : lan.race_pending() || lan.car_choice_pending() || lan.host_left())
         {
             pages.feedback_440880(f, 3);
             (void)pop_frontend_page_43eef0(f, pages, music);

@@ -91,6 +91,26 @@ try
 
     host.close_lobby();
     check(pump(all, [&] { return !a.lobby_open() && !b.lobby_open(); }), "lobby closed everywhere");
+    // A player who chose no name gets a random one, the same on every PC.
+    check(host.players()[2].initials.size() == 3 && b.players()[2].initials == host.players()[2].initials &&
+              host.players()[1].initials == "ABC",
+          "random name for a player without one");
+    check(pump(all, [&] { return b.players()[2].initials == host.players()[2].initials; }), "random name shared");
+
+    // TOURNAMENT cars: every PC chooses at once; the host waits for all.
+    host.start_car_choice();
+    check(pump(all, [&] { return a.car_choice_pending() && b.car_choice_pending(); }), "every PC asked for a car");
+    host.set_car(3);
+    a.set_car(5);
+    check(!pump(all, [&] { return host.all_cars_chosen(); }, 500), "the host waits for the last player");
+    check(pump(all, [&] { return a.players()[1].car == 5 && b.players()[0].car == 3; }), "choices shown everywhere");
+    b.set_car(random_car);
+    check(pump(all, [&] { return host.all_cars_chosen(); }), "all cars chosen");
+    check(host.players()[0].car == 3 && host.players()[1].car == 5 && host.players()[2].car == random_car &&
+              !a.car_choice_pending(),
+          "every choice reached the host");
+    host.finish_car_choice();
+    check(pump(all, [&] { return !a.car_choice_open() && !b.car_choice_open(); }), "car choice closed everywhere");
     {
         Session late;
         late.start_client();
@@ -107,6 +127,9 @@ try
     check(sa.race_id == id && sa.seed == 0x1234567u && sa.roster == roster && sa.kind == tournament &&
               sa.players == 3 && sa.row == 1 && sb.row == 2,
           "race setup intact, one row per PC");
+    check(std::string(sa.names[1].data()) == "ABC" && std::string(sb.names[0].data()) == "XYZ" &&
+              std::string(sb.names[2].data()) == host.players()[2].initials,
+          "every row's name travels with the race");
     check(!a.race_pending(), "race taken once");
 
     const std::array<unsigned, max_players> cars{2, 4, 0, 0};
@@ -179,6 +202,8 @@ try
     check(pump({&a}, [&] { return a.host_left(); }), "host closed: seen by the joined PC");
     check(!a.connected() && a.ready() && a.players().empty() && a.role() == Role::client,
           "back to the list, the race no longer waits");
+    a.acknowledge_host_left();
+    check(!a.host_left(), "the error is acknowledged");
     a.stop();
     std::cout << "{\"passed\":true,\"checks\":" << checks << "}\n";
     return 0;

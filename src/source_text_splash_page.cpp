@@ -5,6 +5,7 @@
 #include "sgn/source_menu_text.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/bit_reinterpret.hpp"
+#include "sgn/retail_frontend_language.hpp"
 #include "sgn/frontend_page_words.hpp"
 #include <bit>
 
@@ -48,6 +49,10 @@ auto text_tail(FrontendState &f, W identity)
         return f.source.source_bytes(identity, 0x61c1c0u - identity);
     if (identity == frontend_catalog_text_tag)
         return f.source.source_bytes(0x6087a4, 4);
+    // NEW (host texts): a host text slot, as the menu texts resolve it.
+    if ((identity & ~0xfu) == frontend_host_text_tag)
+        return std::span{f.source.host_texts}.subspan((identity & 0xfu) * frontend_host_text_bytes,
+                                                      frontend_host_text_bytes);
     if ((identity & frontend_catalog_text_tag) != 0)
     {
         const auto offset = (identity & ~frontend_catalog_text_tag) - 1u;

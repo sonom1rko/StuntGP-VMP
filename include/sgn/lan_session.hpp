@@ -50,8 +50,10 @@ struct LobbyPlayer
     std::string name;
     bool ready{}, present{true}; // present: false once a player left a running game
     std::string initials;        // the arcade name (page 9), up to 3 letters; empty: none chosen
+    std::uint8_t car{};          // TOURNAMENT car of the current choice: 0 not yet, random_car, or the car
     bool operator==(const LobbyPlayer &) const = default;
 };
+inline constexpr std::uint8_t random_car = 0xff; // the player left the car page: a random car
 inline constexpr std::size_t initials_bytes = 4;
 // Roster bytes: QUICK RACE 61C008..61C047 (64), TOURNAMENT 61C208..61C2D7 (0xD0).
 inline constexpr std::size_t roster_bytes = 0xd0;
@@ -60,6 +62,7 @@ struct RaceSetup
     std::uint32_t race_id{}, seed{};
     std::uint8_t kind{quick_race}, players{}, row{}; // row: the receiving PC's player
     std::array<std::uint8_t, roster_bytes> roster{};
+    std::array<std::array<char, 4>, max_players> names{}; // every row's arcade name
 };
 class Session
 {
@@ -152,6 +155,29 @@ class Session
     void close_lobby(); // host
     // Host: back to the lobby before the first race; everyone READY again.
     void reopen_lobby();
+    // A random arcade name (three letters A..Z).
+    static std::string random_initials();
+
+    // ---- TOURNAMENT car choice: every PC chooses its player's car at once.
+    void start_car_choice();  // host: a new choice for every player
+    void finish_car_choice(); // host
+    // Open on every PC while the players choose (the joined PCs learn it from the lobby).
+    bool car_choice_open() const noexcept
+    {
+        return cars_open_;
+    }
+    // Joined PC: the host asks for this player's car and it has not answered yet.
+    bool car_choice_pending() const noexcept
+    {
+        return role_ == Role::client && cars_open_ && car_round_ != answered_round_;
+    }
+    void set_car(std::uint8_t car); // this PC's player's choice (random_car to leave it to chance)
+    bool all_cars_chosen() const noexcept; // host: every player still here has chosen
+    // Joined PC: the error the host's leaving showed is acknowledged; the list comes back.
+    void acknowledge_host_left() noexcept
+    {
+        host_left_ = false;
+    }
 
     // ---- races
     // Host: send the launched roster (QUICK RACE 64 bytes or TOURNAMENT 0xD0).
@@ -263,6 +289,9 @@ class Session
     unsigned local_index_{};
     bool ready_{}, lobby_open_{};
     std::string initials_;
+    bool cars_open_{};
+    std::uint32_t car_round_{}, answered_round_{};
+    std::uint8_t car_{};
     std::uint8_t kind_{quick_race};
 
     // lockstep

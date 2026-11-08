@@ -2,6 +2,8 @@
 #include "sgn/source_multiplayer_scores.hpp"
 #include "sgn/source_lan_menu.hpp"
 #include "sgn/lan_session.hpp"
+#include "sgn/host_graphics_menu_model.hpp"
+#include "sgn/retail_frontend_language.hpp"
 #include "sgn/source_start_mode2.hpp"
 #include "sgn/source_title_page.hpp"
 #include "sgn/source_selection_data.hpp"
@@ -129,11 +131,54 @@ std::array<unsigned, lan::max_players> lan_vehicles(FrontendState &f, W kind, W 
 // NEW (player names, requested): the arcade initials replace "PLAYER N" in
 // the race (selection names, 43AA50 / tournament roster +08) and standings.
 constexpr W name_states = 0x40; // two NEW states of each mode: ask, then take
+constexpr W car_states = 0x50;  // NEW (LAN TOURNAMENT): after the car choice
 void clear_names(FrontendState &f)
 {
     for (auto &name : f.source.multiplayer_names)
         name.fill(0);
     f.source.multiplayer_names_asked = false;
+}
+// TOURNAMENT: every car a player may choose into 5E38FC, their count 5E38F8 (44DE6D).
+void car_candidates(FrontendState &f, W mode)
+{
+    put(f, 0x5e38f8, 0);
+    for (W car = 1; car < 0x15u; ++car)
+    {
+        if (source_car_available_437230(f, car, mode) == 0 && read(f, 0x5df5d4) == 0)
+            continue;
+        put(f, 0x5e38fc + read(f, 0x5e38f8) * 4u, car);
+        put(f, 0x5e38f8, read(f, 0x5e38f8) + 1u);
+    }
+}
+// NEW (LAN): the error a joined PC shows when the host ended the game, with
+// the OK button of the message page (38, as the campaign's 44C0A0 case 14).
+constexpr W host_error_states = 0x60;
+void show_host_left(FrontendState &f, const std::function<void(W, W)> &push)
+{
+    const auto &language = host_graphics_menu::language_for_flag(f.source.source_word(0x5e37b8));
+    const auto slot = [&](W n, std::u8string_view text) {
+        const auto bytes =
+            std::span{f.source.host_texts}.subspan(n * frontend_host_text_bytes, frontend_host_text_bytes);
+        (void)host_graphics_menu::Latin1Text(bytes).append(text).finish();
+        return frontend_host_text_tag | n;
+    };
+    put(f, 0x5e3b4c, 0x5f);
+    put(f, 0x5e3b50, 0xffff8080);
+    put(f, 0x5e3b54, slot(15, host_graphics_menu::lan_text(language, 17)));
+    put(f, 0x5e3b48, 0);
+    put(f, 0x5e3bf0, 1);
+    put(f, 0x5ff4a0, read(f, 0x5e37a4));
+    put(f, 0x5e3794, host_error_states + 1u);
+    push(45, 38);
+}
+void names_from_setup(FrontendState &f, const lan::RaceSetup &setup)
+{
+    for (W i = 0; i < f.source.multiplayer_names.size(); ++i)
+    {
+        auto &name = f.source.multiplayer_names[i];
+        name.fill(0);
+        std::copy_n(setup.names[i].begin(), 3, name.begin());
+    }
 }
 void names_from_lobby(FrontendState &f)
 {
@@ -191,6 +236,12 @@ bool ask_names(FrontendState &f, W back, const std::function<void(W, W)> &push)
             const auto entered = f.source.source_bytes(0x5e3a34u + player * 64u, 4);
             for (W k = 0; k < 3 && entered[k] != 0; ++k)
                 name[k] = static_cast<char>(entered[k]);
+        }
+        if (player < 4u && f.source.multiplayer_names[player][0] == 0)
+        {
+            // No name chosen (ESC): a random one, requested.
+            const auto random = lan::Session::random_initials();
+            std::copy_n(random.begin(), 3, f.source.multiplayer_names[player].begin());
         }
         put(f, 0x5e3798, player + 1u);
     }
@@ -270,6 +321,24 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
         put(f, 0x5e3794, 2);
         return;
     case 2: {
+        if (lan.host_left())
+        {
+            show_host_left(f, push);
+            return;
+        }
+        if (lan.car_choice_pending())
+        {
+            // TOURNAMENT: this PC's player chooses a car while the others do (Car10, as 44DE6D).
+            put(f, 0x5e3790, lan.game_kind());
+            car_candidates(f, lan.game_kind());
+            put(f, 0x5e379c, W(lan.players().size()));
+            put(f, 0x5e3798, lan.local_index());
+            put(f, 0x5e38f4, 0);
+            put(f, 0x5ff4a0, read(f, 0x5e37a4));
+            push(0x1e, 0xa);
+            put(f, 0x5e3794, car_states);
+            return;
+        }
         if (lan.cancelled() || !lan.race_pending())
         {
             put(f, 0x5e3794, 7);
@@ -290,7 +359,7 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
             put(f, roster + i * stride, lan_player_slot(i, setup.row, local));
         put(f, 0x5e379c, players);
         put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
-        names_from_lobby(f); // the roster rows are the lobby's players
+        names_from_setup(f, setup); // the roster rows are the lobby's players
         if (tournament)
             prepare_frontend_tournament_race_43ac00(f, 0x61c208, 0x61c2d8);
         else
@@ -308,8 +377,11 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
         const auto tournament = kind == lan::tournament;
         if (read(f, tournament ? 0x61c2d8 : 0x61c048) != 0)
         {
-            // Left with EXIT: the game ends here. The host closed it: back to the list.
-            put(f, 0x5e3794, lan.host_left() ? 1u : 7u);
+            // Left with EXIT: the game ends here. The host closed it: the error, then the list.
+            if (lan.host_left())
+                show_host_left(f, push);
+            else
+                put(f, 0x5e3794, 7);
             return;
         }
         if (tournament)
@@ -340,6 +412,19 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
         return;
     case 8:
         (void)pop_frontend_page_43eef0(f, pages, music);
+        return;
+    case car_states: {
+        // Back from Car10: the chosen car, or a random one after ESC.
+        const auto car = read(f, 0x5e38f4) != 0 ? lan::random_car
+                                                : read(f, 0x5e3954 + lan.local_index() * 4u);
+        lan.set_car(static_cast<std::uint8_t>(car));
+        put(f, 0x5e3798, 0);
+        put(f, 0x5e3794, 1);
+        return;
+    }
+    case host_error_states + 1u:
+        lan.acknowledge_host_left(); // OK: back to the list of games
+        put(f, 0x5e3794, 1);
         return;
     default:
         return;
@@ -732,6 +817,8 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
                 put(f, 0x5e38f8, read(f, 0x5e38f8) + 1u);
             }
             put(f, 0x5ff4a0, read(f, 0x5e3c0c + read(f, 0x5e3798) * 4u));
+            if (lan_host)
+                lan.start_car_choice(); // NEW (LAN): every PC's player chooses now
             push(0x1e, 0xa);
             put(f, 0x5e3794, 5);
             return;
@@ -740,6 +827,15 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
         put(f, 0x5e3794, 6);
         return;
     case 5: // 44DF07
+        if (lan_host)
+        {
+            // NEW (LAN): this PC's choice (ESC: a random car); then wait for every player's.
+            lan.set_car(static_cast<std::uint8_t>(read(f, 0x5e38f4) != 0 ? lan::random_car : read(f, 0x5e3954)));
+            put(f, 0x5e38f4, 0);
+            put(f, 0x5e3794, car_states);
+            push(0x18, lan_wait_page_kind);
+            return;
+        }
         if (read(f, 0x5e38f4) != 0)
         {
             if (as_signed(read(f, 0x5e3798)) > 0)
@@ -749,16 +845,6 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
                 return;
             }
             put(f, 0x5e3794, first_or_results());
-            return;
-        }
-        if (lan_host)
-        {
-            // NEW (LAN): only this PC's player chooses here; the other PCs' players get random cars.
-            const auto chosen = read(f, 0x5e3954);
-            random_cars_44d420(f);
-            put(f, 0x5e3954, chosen);
-            put(f, 0x5e3798, 0);
-            put(f, 0x5e3794, 6);
             return;
         }
         put(f, 0x5e3798, read(f, 0x5e3798) + 1u);
@@ -861,6 +947,23 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
     case name_states + 1u:
         (void)ask_names(f, 3, push); // NEW (player names)
         return;
+    case car_states: {
+        // NEW (LAN): every player chose (or left): their cars, random for the others.
+        lan.finish_car_choice();
+        if (lan.cancelled())
+        {
+            put(f, 0x5e3794, 0xb);
+            return;
+        }
+        random_cars_44d420(f);
+        const auto &players = lan.players();
+        for (W i = 0; i < players.size() && i < lan::max_players; ++i)
+            if (players[i].car != 0 && players[i].car != lan::random_car)
+                put(f, 0x5e3954 + i * 4u, players[i].car);
+        put(f, 0x5e3798, 0);
+        put(f, 0x5e3794, 6);
+        return;
+    }
     default:
         return;
     }
