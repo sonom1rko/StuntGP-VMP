@@ -214,6 +214,14 @@ bool lan_step_must_wait(RaceSessionState &s)
         return false; // the step only runs the pause gate
     return !lan.ready();
 }
+bool lan_step_catches_up(RaceSessionState &s)
+{
+    auto &lan = lan::session();
+    if (!lan.race_active() || !lan.behind() || session_pause_gate_view(s).other_gate == 1u)
+        return false;
+    lan.poll();
+    return lan.ready();
+}
 bool lan_runs_while_paused(RaceSessionState &s)
 {
     const auto gate = session_pause_gate_view(s);

@@ -97,6 +97,10 @@ class CoreOuterCalls final
     {
         return lan_step_must_wait(world());
     }
+    bool lan_catch_up_442838()
+    {
+        return lan_step_catches_up(world());
+    }
     void clock_442490()
     {
         SGN_PROFILE_SCOPE("update.clock_442490");

@@ -14,6 +14,9 @@ void lan_capture_local_controls(RaceSessionState &);
 // Before a race step: true while the other PC's controls for that step are
 // still missing (the frame then ends and the step waits for the next frame).
 bool lan_step_must_wait(RaceSessionState &);
+// After the frame's steps: this PC is behind the host and the next step's
+// controls are here, so one more step runs at once.
+bool lan_step_catches_up(RaceSessionState &);
 // The pause gate stopped this step only because this PC shows the pause menu:
 // in a LAN race the step runs anyway, the other player races on.
 bool lan_runs_while_paused(RaceSessionState &);
