@@ -80,11 +80,12 @@ xcodebuild -project "$stub/build/StuntGPSigning.xcodeproj" -scheme StuntGP -conf
   -destination generic/platform=iOS -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
   -derivedDataPath "$stub/derived" build >"$stub/xcodebuild.log" 2>&1 \
   || { grep -E "error" "$stub/xcodebuild.log" | head -5; echo "signing stub failed: $stub/xcodebuild.log"; exit 1; }
-stub_app=$(find "$stub/derived/Build/Products" -name StuntGP.app -type d | head -1)
+stub_app=$(find "$stub/build" "$stub/derived" -path "*iphoneos/StuntGP.app" -type d 2>/dev/null | head -1 || true)
 cp "$stub_app/embedded.mobileprovision" "$app/embedded.mobileprovision"
 security cms -D -i "$app/embedded.mobileprovision" >"$stub/profile.plist"
 /usr/libexec/PlistBuddy -x -c "Print :Entitlements" "$stub/profile.plist" >"$stub/entitlements.plist"
-identity=$(codesign -dvv "$stub_app" 2>&1 | awk -F= '/^Authority=Apple Development/ {print $2; exit}')
+stub_signature=$(codesign -dvv "$stub_app" 2>&1)
+identity=$(awk -F= '/^Authority=Apple Development/ {print $2}' <<<"$stub_signature" | head -1)
 codesign --force --sign "$identity" --entitlements "$stub/entitlements.plist" --timestamp=none "$app" >/dev/null
 echo "built and signed $app ($identity)"
 [ $run = 1 ] || exit 0
