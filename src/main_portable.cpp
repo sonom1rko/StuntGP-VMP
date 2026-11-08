@@ -23,6 +23,12 @@
 #include "sgn/source_native_crt.hpp"
 #include "sgn/source_save_native_persistence.hpp"
 #include <SDL3/SDL.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <SDL3/SDL_main.h> // NEW, iOS port: main runs inside UIKit's application (SDL_RunApp)
+#endif
+#endif
 #include <bit>
 #include <chrono>
 #include <cstdlib>
@@ -343,7 +349,28 @@ class SourceMenuStartupFailure final : public retail::SourceDrawStartupFailure
     }
 };
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// NEW, iOS port: the retail data is in the app bundle (StuntGP.app/data), which is read-only; the game
+// folder is the app's Documents/StuntGP, with a link to the bundle's data, so everything the game
+// writes (saves, settings) lands in the app's own container.
+std::filesystem::path app_bundle_root()
+{
+    const auto data = platform::executable_path().parent_path() / "data";
+    const char *home = std::getenv("HOME");
+    if (!home || !std::filesystem::exists(data / "retail/wads"))
+        return {};
+    const auto root = std::filesystem::path(home) / "Documents/StuntGP";
+    std::filesystem::create_directories(root);
+    const auto link = root / "data";
+    std::error_code ignored;
+    if (std::filesystem::read_symlink(link, ignored) != data)
+    {
+        std::filesystem::remove(link, ignored);
+        std::filesystem::create_directory_symlink(data, link);
+    }
+    return root;
+}
+#elif defined(__APPLE__)
 // Inside StuntGP.app the retail data is in Contents/Resources and the app must stay as signed, so the
 // game folder is Application Support: everything the game writes lands there, and a link in it leads to
 // the data, wherever the app has been moved. Empty when this program is not in an app.
@@ -545,6 +572,10 @@ int main(int argc, char **argv)
             command_line += (i > 1 ? " " : "") + std::string(argv[i]);
         sgn::host_wide::configure({});
         configure_graphics(app);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        // NEW, iOS port: the game is landscape only (Info.plist too), so SDL sizes the window that way.
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
         platform::SdlRuntime video(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
         SourceMenuStartupFailure startup_failure;
         // Core stages before the window, with the slot the window fills next.
@@ -558,6 +589,16 @@ int main(int argc, char **argv)
                                   render::window_flags() | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         SDL_RaiseWindow(window.native()); // the focus event starts the passes (active word 61C374)
         platform::SdlWindowMessageLoop loop(window);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        {
+            // NEW, iOS port: UIKit gives the window its focus while SDL creates it, before this loop
+            // translates events; the focus event that starts the passes is sent again for the loop.
+            SDL_Event focus{};
+            focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+            focus.window.windowID = SDL_GetWindowID(window.native());
+            SDL_PushEvent(&focus);
+        }
+#endif
         app.binding.emplace(App::MenuWindowBinding{app.source_application_core->window_words(),
                                                    app.source_application_core->surface_bridge(), loop});
         app.window = reinterpret_cast<HWND>(window.token());

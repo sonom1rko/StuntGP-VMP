@@ -1,3 +1,7 @@
+#if defined(__APPLE__)
+#include <array>
+#include <TargetConditionals.h>
+#endif
 #include "sgn/platform/sdl3_input.hpp"
 #include "sgn/platform/sdl3_runtime.hpp"
 #include <SDL3/SDL.h>
@@ -189,12 +193,41 @@ SdlMenuKeyboardAcquisition::SdlMenuKeyboardAcquisition()
     : thread_(std::hash<std::thread::id>{}(std::this_thread::get_id()))
 {
 }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+namespace
+{
+// NEW, iOS port: a key pressed and released between two reads (a tap on an iOS keyboard, or one the
+// simulator sends) still reads as pressed once; the game samples the state once per frame.
+std::array<bool, SDL_SCANCODE_COUNT> &pressed_since_read()
+{
+    static std::array<bool, SDL_SCANCODE_COUNT> pressed{};
+    return pressed;
+}
+bool SDLCALL latch_key(void *, SDL_Event *e)
+{
+    if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode < SDL_SCANCODE_COUNT)
+        pressed_since_read()[e->key.scancode] = true;
+    return true;
+}
+} // namespace
+#endif
 void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> state)
 {
     if (std::hash<std::thread::id>{}(std::this_thread::get_id()) != thread_)
         throw FormatError("keyboard acquisition requires the event-pump thread");
     int count = 0;
     const bool *keys = SDL_GetKeyboardState(&count);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    static const bool watching = SDL_AddEventWatch(latch_key, nullptr);
+    (void)watching;
+    static std::array<bool, SDL_SCANCODE_COUNT> merged{};
+    auto &latched = pressed_since_read();
+    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+        merged[std::size_t(i)] = (keys && i < count && keys[i]) || latched[std::size_t(i)];
+    latched.fill(false);
+    keys = merged.data();
+    count = SDL_SCANCODE_COUNT;
+#endif
     KeyboardSnapshot snapshot{std::span<const bool>(keys, keys ? std::size_t(count) : 0u),
                               std::uint32_t(SDL_GetModState()), std::uint32_t(SDL_GetMouseState(nullptr, nullptr)),
                               [](int scancode) {
