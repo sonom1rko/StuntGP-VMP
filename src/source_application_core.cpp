@@ -1,3 +1,4 @@
+#include "sgn/lan_session.hpp"
 #include "sgn/source_application_core.hpp"
 #include "sgn/host_profiler.hpp"
 #include "sgn/source_application_final_shutdown.hpp"
@@ -541,7 +542,17 @@ void SourceApplicationCore::prepare_next_source_scene_renderer_42e6fa()
         prepare_source_numeric_win64_429510();                 // 42E72B, actual current-thread x87/SSE transport
         s.materials.initialize_source_material_roots_42e3e0(); // 42E730, reads actual477C30
         update_viewport_ui_scale(world.viewport);              // 42E735 ->425070
-        randomize_vehicle_liveries(world.vehicle_texture_selection, world.random); // 413190 first413110
+        if (lan::session().race_active())
+        {
+            // NEW (LAN): the random liveries come from the race's agreed seed, so
+            // every PC paints the cars alike (the race resets its random state at
+            // its first step anyway).
+            VehicleRandom liveries{};
+            liveries.state = lan::session().seed() ^ 0x4c495645u;
+            randomize_vehicle_liveries(world.vehicle_texture_selection, liveries);
+        }
+        else
+            randomize_vehicle_liveries(world.vehicle_texture_selection, world.random); // 413190 first413110
         remap_level_vehicle_textures(
             s.platform->source_scene_resources().models(), world.cars,
             world.vehicle_texture_selection.random_liveries); // 42E73A/73F: all liveries, then all tyres
