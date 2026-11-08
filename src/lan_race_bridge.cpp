@@ -135,6 +135,35 @@ void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t ran
     hash("startup", s.vehicles.startup);
     hash("presentation", s.vehicles.presentation);
     hash("wheels", s.vehicles.wheels);
+    // The skid marks' ground geometry alone (x, y, z of every segment; the W
+    // lanes are the original's opaque payload) and their pool position.
+    {
+        std::uint64_t h = 1469598103934665603ull;
+        const auto mix = [&](const void *p, std::size_t n) {
+            const auto *b = static_cast<const unsigned char *>(p);
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                h ^= b[i];
+                h *= 1099511628211ull;
+            }
+        };
+        for (const auto &car : s.vehicles.skid_rings)
+            for (const auto &ring : car.items)
+                for (const auto &segment : ring.segments)
+                    for (const auto *v : {&segment.start, &segment.end, &segment.step})
+                    {
+                        mix(&v->x, 4);
+                        mix(&v->y, 4);
+                        mix(&v->z, 4);
+                    }
+        std::fprintf(out, " skid_xyz=%08x", unsigned(h));
+        h = 1469598103934665603ull;
+        for (const auto &car : s.vehicles.skid_rings)
+            for (const auto &ring : car.items)
+                for (const auto &segment : ring.segments)
+                    mix(&segment.first_vertex, 4);
+        std::fprintf(out, " skid_vertex=%08x", unsigned(h));
+    }
     std::fprintf(out, "\n");
     std::fflush(out);
 }
