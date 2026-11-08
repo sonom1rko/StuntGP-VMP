@@ -57,7 +57,7 @@ constexpr W descriptor_words = 11, rows_offset = 0x40, row_capacity = 8;
 constexpr W child_word = 0x14, layout_word = 0x18, name_page_word = 0x1c, shown_word = 0x20, kick_word = 0x24,
             page_bytes = 0x28;
 constexpr W mode_id = 100, ready_id = 101, name_id = 102, player_id = 200, disabled_id = 0xffffffffu;
-constexpr W kick_slot = 28; // the kick confirmation's two lines (message page 38)
+constexpr W kick_yes_id = 300, kick_no_id = 301;
 std::string kick_name; // the player the confirmation names (owner thread)
 constexpr W first_slot = 4;
 W lan_rows()
@@ -77,7 +77,7 @@ void slot_text(FrontendState &f, W slot, std::u8string_view text)
 }
 // What the page shows now: its buttons, and a layout identity that changes
 // when the MenuText has to be built again (another set or number of rows).
-W buttons(FrontendState &f, std::vector<Button> &out)
+W buttons(FrontendState &f, W kick_index, std::vector<Button> &out)
 {
     auto &lan = lan::session();
     const bool host = lan.role() == lan::Role::host;
@@ -85,6 +85,16 @@ W buttons(FrontendState &f, std::vector<Button> &out)
     {
         if (!lan.lobby_open())
             return 0x400; // between races: no buttons
+        if (host && kick_index != 0)
+        {
+            // The kick confirmation: KICK <name> or CANCEL.
+            const auto &players = lan.players();
+            const auto &p = players[kick_index];
+            const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials);
+            out.push_back({kick_yes_id, std::u8string(lan_string(f, 24)) + name, std::u8string(lan_string(f, 27)), red});
+            out.push_back({kick_no_id, std::u8string(lan_string(f, 25)), std::u8string(lan_string(f, 28))});
+            return 0x500;
+        }
         const auto mode = lan_string(f, lan.game_kind() == lan::tournament ? 12 : 11);
         out.push_back({host ? mode_id : disabled_id, std::u8string(lan_string(f, 18)) + std::u8string(mode),
                        std::u8string(lan_string(f, 20))});
@@ -142,8 +152,13 @@ void write_buttons(FrontendState &f, const std::vector<Button> &list)
 // otherwise only rewrites their texts and colours, which 43C980 reads each frame.
 void sync_buttons(FrontendState &f, W page, SourceNavigationPageServices &pages, SourceMainPageServices &calls)
 {
+    // A kick confirmation ends when its player is no longer the one it names.
+    if (const auto index = page_word(f, page, kick_word);
+        index != 0 && (index >= lan::session().players().size() || lan::session().players()[index].name != kick_name ||
+                       !lan::session().lobby_open()))
+        set_page_word(f, page, kick_word, 0);
     std::vector<Button> list;
-    const auto layout = buttons(f, list);
+    const auto layout = buttons(f, page_word(f, page, kick_word), list);
     write_buttons(f, list);
     if (layout == page_word(f, page, layout_word))
         return;
@@ -175,16 +190,32 @@ void sync_buttons(FrontendState &f, W page, SourceNavigationPageServices &pages,
     set_page_word(f, page, child_word, child);
     pages.page_event(f, child, 24, 0); // as 454289/454294
     pages.page_event(f, child, 22, 0);
+    if (layout == 0x500)
+        selected = 1; // the kick confirmation starts on CANCEL
     if (selected < list.size() && list[selected].id != disabled_id)
         select_frontend_menu_text_43c930(f, child, selected, pages);
     if (page_word(f, page, shown_word) != 0)
-        (void)calls.menu_text_event(f, child, 19, 0); // the page already appeared: the new rows appear too
+    {
+        // The page already appeared: the new rows stand where 43C980 event 19
+        // would slide them (+1C toward +20, rows from +24), without the slide or its sound.
+        set_page_word(f, child, 0x1c, 0);
+        set_page_word(f, child, 0x20, 0);
+        for (W i = 0; i < list.size(); ++i)
+            set_page_word(f, child, 0x24u + i * 4u, 0);
+    }
 }
 // The text around the buttons.
-void draw_texts(FrontendState &f, Buffer &buffer)
+void draw_texts(FrontendState &f, W page, Buffer &buffer)
 {
     auto &lan = lan::session();
     const bool host = lan.role() == lan::Role::host;
+    if (const auto index = page_word(f, page, kick_word); host && index != 0)
+    {
+        const auto &p = lan.players()[index];
+        const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials) + u8" - " + upper(p.name);
+        text_line(f, buffer, 125, std::u8string(lan_string(f, 24)) + name + u8"?", white, 1.25f);
+        return;
+    }
     if (host || lan.connected())
     {
         const auto title = host ? upper(lan::Session::machine_name()) + u8"   " + u8(lan.local_address())
@@ -309,13 +340,6 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
     {
     case 1:
         lan.poll();
-        if (const auto kicked = page_word(f, page, kick_word))
-        {
-            // Back from the kick confirmation: ENTER (5E3B48 0) kicks, ESC keeps the player.
-            set_page_word(f, page, kick_word, 0);
-            if (source_word(f, 0x5e3b48) == 0)
-                (void)lan.kick(kicked, kick_name);
-        }
         if (page_word(f, page, name_page_word) != 0)
         {
             // Back from the name page (9): its initials, unless left with ESC (5E3A30).
@@ -343,7 +367,7 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
         calls.background_4392b0(f, 188, 0);
         sync_buttons(f, page, pages, calls);
         Buffer buffer;
-        draw_texts(f, buffer);
+        draw_texts(f, page, buffer);
         text_line(f, buffer, 385, lan_string(f, 7), red);
         [[fallthrough]];
     }
@@ -379,30 +403,33 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
             set_page_word(f, page, name_page_word, 1);
             (void)push_frontend_page_43dfa0(f, 8, 9, factory, pages, music);
         }
+        else if (id == kick_yes_id || id == kick_no_id)
+        {
+            if (id == kick_yes_id)
+                (void)lan.kick(page_word(f, page, kick_word), kick_name);
+            set_page_word(f, page, kick_word, 0);
+            sync_buttons(f, page, pages, calls);
+        }
         else if (host && id > player_id && id - player_id < lan.players().size())
         {
-            // The original message page (38) asks before the kick.
-            const auto index = id - player_id;
-            const auto &p = lan.players()[index];
-            kick_name = p.name;
-            const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials);
-            slot_text(f, kick_slot, std::u8string(lan_string(f, 24)) + name + u8"?");
-            slot_text(f, kick_slot + 1u, lan_string(f, 25));
-            source_word(f, 0x5e3b4c) = 0x5f;
-            source_word(f, 0x5e3b50) = 0xffffffffu;
-            source_word(f, 0x5e3b54) = frontend_host_text_tag | kick_slot;
-            source_word(f, 0x5e3b58) = 0xffc8c8ffu;
-            source_word(f, 0x5e3b5c) = frontend_host_text_tag | (kick_slot + 1u);
-            source_word(f, 0x5e3bf0) = 2;
-            source_word(f, 0x5e3b48) = 0;
-            set_page_word(f, page, kick_word, index);
-            (void)push_frontend_page_43dfa0(f, 45, 38, factory, pages, music);
+            // Ask first: the buttons become KICK <name> and CANCEL.
+            kick_name = lan.players()[id - player_id].name;
+            set_page_word(f, page, kick_word, id - player_id);
+            sync_buttons(f, page, pages, calls);
         }
         else if (!host && !lan.connected() && !lan.joining() && id < lan.hosts().size())
             lan.join(id);
         break;
     }
     case 17:
+        if (page_word(f, page, kick_word) != 0)
+        {
+            // ESC in the kick confirmation is CANCEL.
+            set_page_word(f, page, kick_word, 0);
+            calls.feedback_440890(f, event);
+            sync_buttons(f, page, pages, calls);
+            break;
+        }
         lan.cancel();
         calls.feedback_440890(f, event);
         (void)pop_frontend_page_43eef0(f, pages, music);
