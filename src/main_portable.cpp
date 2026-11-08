@@ -622,6 +622,11 @@ int main(int argc, char **argv)
         app.binding.reset();
         app.source_application_core.reset(); // source GPU/input borrowers before Renderer
         app.renderer.reset();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        // NEW, iOS port: once main returns, UIKit keeps the app running on a black screen;
+        // EXIT in the main menu closes it as on the desktop.
+        std::exit(result);
+#endif
         return result;
     }
     catch (const std::exception &e)

@@ -21,13 +21,22 @@ using socklen_t = int;
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <vector>
+#endif
+#endif
 
 namespace sgn::lan
 {
 namespace
 {
 constexpr std::uint8_t magic[4]{'S', 'G', 'N', 'L'};
-constexpr std::uint8_t version = 4;
+// 5: six players, liveries from the agreed seed, skid trace (older builds race differently).
+constexpr std::uint8_t version = 5;
 enum : std::uint8_t
 {
     hello = 1,    // client -> host: name (32), ready (1)
@@ -96,6 +105,32 @@ sockaddr_in address(std::uint32_t host_order_ip, std::uint16_t port_number)
 }
 // The address other PCs reach us on: the source address of a route out
 // (connect on UDP sends nothing). Empty without a network.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// NEW, iOS port: iOS lets an app send broadcasts only with an entitlement Apple grants on request, so
+// the joining iPhone asks every address of its local networks (up to /22) one by one.
+std::vector<std::uint32_t> subnet_hosts()
+{
+    std::vector<std::uint32_t> hosts;
+    ifaddrs *list = nullptr;
+    if (getifaddrs(&list) != 0)
+        return hosts;
+    for (auto *i = list; i; i = i->ifa_next)
+    {
+        if (!i->ifa_addr || !i->ifa_netmask || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) ||
+            (i->ifa_flags & IFF_LOOPBACK))
+            continue;
+        const auto ip = ntohl(reinterpret_cast<const sockaddr_in *>(i->ifa_addr)->sin_addr.s_addr);
+        const auto mask = ntohl(reinterpret_cast<const sockaddr_in *>(i->ifa_netmask)->sin_addr.s_addr);
+        if (mask < 0xfffffc00u || mask == 0xffffffffu)
+            continue; // larger than /22 (too many to ask) or a single address
+        for (std::uint32_t host = (ip & mask) + 1; host < (ip | ~mask); ++host)
+            if (host != ip && std::find(hosts.begin(), hosts.end(), host) == hosts.end())
+                hosts.push_back(host);
+    }
+    freeifaddrs(list);
+    return hosts;
+}
+#endif
 std::string primary_address()
 {
     const auto s = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -532,6 +567,7 @@ void Session::poll()
             send_host(packet, sizeof packet);
         }
         else
+        {
             for (const auto ip : {0xffffffffu, 0x7f000001u})
             {
                 std::uint8_t probe[8];
@@ -539,6 +575,21 @@ void Session::poll()
                 const auto target = address(ip, port);
                 send_to(probe, size, &target, sizeof target);
             }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            static double last_scan = -10;
+            if (t - last_scan > 1.5)
+            {
+                last_scan = t;
+                std::uint8_t probe[8];
+                const auto size = header(probe, discover);
+                for (const auto ip : subnet_hosts())
+                {
+                    const auto target = address(ip, port);
+                    send_to(probe, size, &target, sizeof target);
+                }
+            }
+#endif
+        }
     }
     if (role_ == Role::host && t - last_lobby_ > 0.25)
     {
