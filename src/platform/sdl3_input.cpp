@@ -3,6 +3,7 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include "sgn/platform/ios_touch_controls.hpp"
+#include "sgn/platform/touch_key_alias.hpp"
 #endif
 #endif
 #include <array>
@@ -234,7 +235,7 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     static const bool watching = SDL_AddEventWatch(queue_key, nullptr);
     (void)watching;
-    static std::array<bool, SDL_SCANCODE_COUNT> merged{};
+    static std::array<bool, SDL_SCANCODE_COUNT> merged{}, touched{};
     auto &presses = key_presses();
     ios::update_touch_controls_visibility();
     for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
@@ -242,7 +243,8 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
         // The touch controls hold keys too (ios_touch_controls.hpp); their taps queue like key presses.
         const auto key = SDL_Scancode(i);
         presses.pending[i] = std::uint8_t(std::min(8u, presses.pending[i] + ios::take_touch_presses(key)));
-        const bool held = (keys && int(i) < count && keys[i]) || ios::touch_key_held(key);
+        touched[i] = ios::touch_key_held(key);
+        const bool held = (keys && int(i) < count && keys[i]) || touched[i];
         bool down = held;
         if (presses.gap[i] != 0)
             --presses.gap[i]; // released frames after a shown press
@@ -266,6 +268,13 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
                                       SDL_GetKeyFromScancode(SDL_Scancode(scancode), SDL_KMOD_NONE, false));
                               }};
     fill_virtual_key_state(state, snapshot);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // A touch button also holds the key the player chose for its race action (touch_key_alias.hpp).
+    for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
+        if (touched[i])
+            if (const auto vk = virtual_key_of_scancode(int(i)); vk && touch_key_alias[vk])
+                state[touch_key_alias[vk]] |= vk_down;
+#endif
 }
 
 std::array<std::byte, 80> direct_input_joystate(const JoystickReading &reading, AxisRange x, AxisRange y)

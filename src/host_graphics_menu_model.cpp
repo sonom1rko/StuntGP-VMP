@@ -669,6 +669,10 @@ const Language &language_for_flag(std::uint32_t flag)
     // Retail languagePC.csv: LANGUAGE FLAG row 1..7 in the column order above.
     return flag >= 1u && flag <= languages.size() ? languages[flag - 1u] : languages[0];
 }
+unsigned language_position(const Language &l)
+{
+    return static_cast<unsigned>(&l - languages.data());
+}
 std::u8string_view port_credit(const Language &l, unsigned line)
 {
     return l.port_credits.at(line);

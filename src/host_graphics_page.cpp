@@ -1,4 +1,5 @@
 #include "sgn/host_graphics_page.hpp"
+#include "sgn/host_controls_page.hpp"
 #include "sgn/source_main_page.hpp"
 #include "sgn/source_title_page.hpp"
 #include "sgn/source_title_draw.hpp"
@@ -331,6 +332,11 @@ W build_host_options_descriptor_r23(FrontendState &f, W source_descriptor)
             throw FormatError("Options row table exceeds the host GRAPHICS row copy");
         for (W i = 0; i < 8; ++i)
             source_word(f, rows + count * 32u + i * 4u) = source_word(f, source_row + i * 4u);
+        if (source_word(f, source_row) == 2u) // NEW: CONTROLLER OPTIONS is now CONTROLS (host_controls_page.hpp)
+        {
+            source_word(f, rows + count * 32u + 12u) = host_controls_options_label;
+            source_word(f, rows + count * 32u + 16u) = host_controls_options_help;
+        }
         ++count;
         source_row += 32u;
     }

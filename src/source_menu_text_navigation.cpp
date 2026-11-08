@@ -3,6 +3,7 @@
 #include "sgn/source_options_page.hpp"
 #include "sgn/source_video_options_page.hpp"
 #include "sgn/host_graphics_page.hpp"
+#include "sgn/host_controls_page.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/bit_reinterpret.hpp"
 #include "sgn/frontend_page_words.hpp"
@@ -106,6 +107,11 @@ void SourceMenuMainNavigationChildren::other_page_event(FrontendState &f, Word p
     if (callback == host_graphics_page_event_r23)
     { // NEW HOST (R23) GRAPHICS page
         (void)dispatch_host_graphics_page_r23(f, page, event, *this, music_, *this);
+        return;
+    }
+    if (callback == host_controls_page_event)
+    { // NEW: CONTROLS page
+        (void)dispatch_host_controls_page(f, page, event, *this, *this, music_, *this);
         return;
     }
     remaining_page_event(f, page, callback, event, argument);

@@ -1,6 +1,7 @@
 #include "sgn/source_options_page.hpp"
 #include "sgn/source_audio_options_page.hpp"
 #include "sgn/host_graphics_page.hpp"
+#include "sgn/host_controls_page.hpp"
 #include "sgn/source_start_mode2.hpp"
 #include "sgn/source_main_page.hpp"
 #include "sgn/source_title_page.hpp"
@@ -107,6 +108,9 @@ Word dispatch_frontend_options_page_454da0(FrontendState &f, Word page, Word eve
             return 0;
         // NEW HOST (R23): the appended GRAPHICS row ID is outside0..5/99.
         if (route_host_graphics_option_r23(f, selection, pages, music))
+            return 0;
+        // NEW: the CONTROLLER OPTIONS row (ID 2) is CONTROLS, which opens the original page as one of its rows.
+        if (route_host_controls_option(f, selection, pages, music))
             return 0;
         switch (selection)
         {

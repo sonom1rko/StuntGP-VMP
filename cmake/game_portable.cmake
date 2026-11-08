@@ -10,6 +10,7 @@ add_executable(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.c
   src/gpu_world_unavailable.cpp
   src/host_graphics_menu_model.cpp
   src/host_graphics_page.cpp
+  src/host_controls_page.cpp
   src/host_graphics_settings.cpp
   src/host_menu_arrow.cpp
   src/host_presentation_presenter.cpp

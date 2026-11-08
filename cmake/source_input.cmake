@@ -18,7 +18,8 @@ target_link_libraries(menu_directinput_startup PUBLIC menu_directinput_acquisiti
 target_compile_definitions(menu_directinput_startup PRIVATE DIRECTINPUT_VERSION=0x0800)
 
 # Storage must not depend on the Session dispatcher: race_session owns it.
-add_library(source_input_storage STATIC "${PROJECT_SOURCE_DIR}/src/source_input_storage.cpp")
+add_library(source_input_storage STATIC "${PROJECT_SOURCE_DIR}/src/source_input_storage.cpp"
+  "${PROJECT_SOURCE_DIR}/src/host_controls.cpp")
 target_link_libraries(source_input_storage PUBLIC project_options)
 target_link_libraries(race_session PUBLIC source_input_storage)
 add_library(source_input_dispatch STATIC "${PROJECT_SOURCE_DIR}/src/source_input_dispatch.cpp")

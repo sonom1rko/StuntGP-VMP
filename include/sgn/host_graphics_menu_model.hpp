@@ -119,6 +119,9 @@ struct Language;
 // column order). Unknown names/flags select English.
 const Language &language_for_catalog_name(std::u8string_view name);
 const Language &language_for_flag(std::uint32_t flag);
+// Its place in the retail file: 0 English, 1 Nederlands, 2 Deutsch, 3 Svenska,
+// 4 Italiano, 5 Espanol, 6 Francais (NEW: the CONTROLS page's own texts).
+unsigned language_position(const Language &);
 
 std::u8string_view options_row_label(const Language &); //"GRAPHICS" row in Options/pause
 std::u8string_view options_row_help(const Language &);

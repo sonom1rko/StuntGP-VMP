@@ -10,6 +10,8 @@ target_sources(source_menu_reconstruction PRIVATE src/source_options_page.cpp)
 #NEW HOST (R23) GRAPHICS options page (Options row + page); host_graphics.cmake
 #links host_graphics into source_menu_reconstruction.
 target_sources(source_menu_reconstruction PRIVATE src/host_graphics_page.cpp)
+#NEW: the CONTROLS page (Options row CONTROLLER OPTIONS, renamed).
+target_sources(source_menu_reconstruction PRIVATE src/host_controls_page.cpp)
 
 #NEW HOST (R24) shared GRAPHICS menu model (rows, values, strings, session
 #save) used by the Options GRAPHICS page and the in-race pause GRAPHICS panel.

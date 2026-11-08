@@ -160,6 +160,9 @@ std::span<std::uint8_t> FrontendSourceStorage::source_bytes(std::uint32_t addres
     const auto host_menu = bytes(host_menu_r23); // NEW HOST (R23) GRAPHICS menu words, not a PE owner
     if (contains(host_menu_base_r23, host_menu.size(), address, size))
         return host_menu.subspan(address - host_menu_base_r23, size);
+    const auto controls_menu = bytes(host_controls_menu); // NEW: CONTROLS page words, not a PE owner
+    if (contains(host_controls_base, controls_menu.size(), address, size))
+        return controls_menu.subspan(address - host_controls_base, size);
     if (contains(0x4868d8, sizeof(car_page_data_4868d8), address, size))
         return bytes(car_page_data_4868d8).subspan(address - 0x4868d8, size);
     if (contains(0x624b18, sizeof(car_page_rows_624b18), address, size))
@@ -401,6 +404,8 @@ std::uint32_t &FrontendSourceStorage::source_word(std::uint32_t address)
         return options_page_data_4881f8[(address - 0x4881f8) / 4];
     if (contains(host_menu_base_r23, sizeof(host_menu_r23), address, 4))
         return host_menu_r23[(address - host_menu_base_r23) / 4]; // NEW HOST (R23)
+    if (contains(host_controls_base, sizeof(host_controls_menu), address, 4))
+        return host_controls_menu[(address - host_controls_base) / 4]; // NEW: CONTROLS page
     if (contains(0x4868d8, sizeof(car_page_data_4868d8), address, 4))
         return car_page_data_4868d8[(address - 0x4868d8) / 4];
     if (contains(0x624b18, sizeof(car_page_rows_624b18), address, 4))
