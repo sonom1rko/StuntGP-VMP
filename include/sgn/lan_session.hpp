@@ -1,5 +1,5 @@
 #pragma once
-// NEW (not in the 2001 game): LAN races for two to four PCs by input lockstep.
+// NEW (not in the 2001 game): LAN races for two to six PCs by input lockstep.
 // Every PC runs the whole race; only each player's controls travel, one record
 // per simulation step, applied Session::input_delay steps later on every PC.
 // The host PC keeps a lobby (names, READY, QUICK RACE or TOURNAMENT); once all
@@ -18,7 +18,7 @@
 namespace sgn::lan
 {
 inline constexpr std::uint16_t port = 27315;
-inline constexpr unsigned max_players = 4;
+inline constexpr unsigned max_players = 6; // the six cars of a race
 // The frontend modes a LAN game can run (5E3790).
 inline constexpr std::uint8_t quick_race = 6, tournament = 7;
 // One step of one player's controls: VehicleInput (10 bytes), control kind,

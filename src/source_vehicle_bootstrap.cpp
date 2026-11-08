@@ -105,7 +105,7 @@ class Bootstrap final
     }
     W controller(W site) const
     {
-        if (w_.controls.current >= 4)
+        if (w_.controls.current >= contact::player::controller_capacity)
             gap(site, "bootstrap controller4722D0 leaves four source controllers");
         return w_.controls.current;
     }

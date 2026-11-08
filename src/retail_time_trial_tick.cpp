@@ -162,7 +162,7 @@ void restart_active_ghosts(TimeTrialGhostWorld &world)
 void tick_time_trial_ghosts(TimeTrialGhostWorld &world)
 {
     validate_vehicles(world);
-    if (world.controls.current >= 4 || world.controls.controllers[world.controls.current].vehicle >= 6 ||
+    if (world.controls.current >= contact::player::controller_capacity || world.controls.controllers[world.controls.current].vehicle >= 6 ||
         world.current_slot >= 6)
         throw FormatError("trial current vehicle identity");
     const auto vehicle = world.controls.controllers[world.controls.current].vehicle;

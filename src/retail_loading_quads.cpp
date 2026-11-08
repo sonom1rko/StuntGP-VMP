@@ -154,7 +154,7 @@ void submit(LoadingQuadWorld world, PolygonSubmissionSink &sink)
 }
 const ControllerOverlayTransition &current(LoadingQuadWorld world)
 {
-    if (world.controls.current >= 4)
+    if (world.controls.current >= contact::player::controller_capacity)
         throw FormatError("loading overlay controller outside live owner");
     return world.overlays[world.controls.current];
 }

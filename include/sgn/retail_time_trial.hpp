@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_level_selection.hpp"
 #include "sgn/vehicle_reset.hpp"
 #include "sgn/vehicle_ai_automatic.hpp"
@@ -25,7 +26,7 @@ struct TimeTrialStartState
 void set_overlay_transition(ControllerOverlayTransition &, std::uint32_t kind, std::uint32_t hold,
                             std::uint32_t duration, std::uint32_t flags, std::uint32_t value, std::uint32_t target,
                             float rate); // 442AD0
-void set_hud_countdown(std::span<ControllerHudCountdown, 4>, unsigned controller, unsigned &selected_hud,
+void set_hud_countdown(std::span<ControllerHudCountdown, contact::player::controller_capacity>, unsigned controller, unsigned &selected_hud,
                        std::uint32_t ticks);                                   // 447B70
 void set_level_audio_output(LevelAudioState &, std::uint32_t output) noexcept; // 460CB0
 // Complete 412B10, including real reset. The result is diagnostic: placement ran.
@@ -43,8 +44,8 @@ struct TimeTrialStartWorld
     VehicleResetGlobals &reset_globals;
     const VehicleResetParameters &reset_parameters;
     VehicleScoreState &score;
-    std::span<ControllerOverlayTransition, 4> overlays;
-    std::span<ControllerHudCountdown, 4> hud;
+    std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
+    std::span<ControllerHudCountdown, contact::player::controller_capacity> hud;
     unsigned &current_slot;
     unsigned &selected_hud;
     LevelAudioState &audio;

@@ -16,7 +16,7 @@ void hide_pause_hud_447c30(RaceHudView view, std::span<const VehicleState, 6> ve
 {
     const auto saved = view.controls.current;                    // 447C31
     static_cast<volatile unsigned &>(view.controls.current) = 0; // 447C3B
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < view.controls.count; ++i)
     {
         if (vehicles[view.controls.controllers[i].vehicle].energy_exempt == 0) // 447C4F..5D
             hide_selected_pause_hud_447ba0(view, ticks);                       // 447C61

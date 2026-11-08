@@ -73,7 +73,7 @@ std::array<VehicleAudioCar, 6> audio_views(VehicleStorage &s)
 VehicleTickObservation tick_session_vehicle(RaceSessionState &s, const RaceSessionVehicleResources &resources,
                                             VehicleTickAudit *audit)
 {
-    if (s.current_slot >= 6 || s.controls.current >= 4)
+    if (s.current_slot >= 6 || s.controls.current >= contact::player::controller_capacity)
         throw FormatError("session tick current identity");
     // R18 (DESIGN A1): call-scoped views of [624474] descriptor 0, 428800(1)
     // and 571328. Declared before every context that borrows them.

@@ -134,6 +134,65 @@ void rank()
     rank_frontend_multiplayer_scores_44d030(s);
     check(get(s, 0x5fd010) == 0x1234, "zero players write no row");
 }
+// NEW (LAN, six players): the same rules over the original tables and the
+// host extension; up to four players the general entry points are the originals.
+void six_players()
+{
+    FrontendSourceStorage s;
+    check(multiplayer_pair_address(3) == 0x5fd008 && multiplayer_pair_address(4) == FrontendSourceStorage::host_extra_scores_base,
+          "pair 5 in the host extension");
+    check(multiplayer_rank_address(3) == 0x5fd034 && multiplayer_rank_address(5) == FrontendSourceStorage::host_extra_scores_base + 28,
+          "standings row 6 in the host extension");
+    check(multiplayer_car_address(3) == 0x5e3960 && multiplayer_car_address(4) == FrontendSourceStorage::host_extra_scores_base + 40,
+          "car 5 in the host extension, 5E3964 untouched");
+    // Placing points 1st..6th: 10, 8, 6, 4, 2, 1 (5FCFB4 + 8 * placing).
+    const W points[6]{10, 8, 6, 4, 2, 1};
+    for (W placing = 1; placing <= 6; ++placing)
+        set(s, 0x5fcfb4 + placing * 8, points[placing - 1]);
+    set(s, 0x5e379c, 6);
+    set(s, 0x61c354, 6);
+    for (W player = 0; player < 6; ++player)
+    {
+        set(s, multiplayer_pair_address(player), 0);
+        set(s, multiplayer_pair_address(player) + 4, player + 1);
+    }
+    // The race: player 6 wins, then 5, 4, 3, 2, 1 (tournament result rows).
+    for (W player = 0; player < 6; ++player)
+        set(s, 0x61c2dc + player * 0x14, 6 - player);
+    const auto before = get(s, 0x5e3964);
+    award_frontend_quick_race_points(s);
+    check(get(s, multiplayer_pair_address(5)) == 10 && get(s, multiplayer_pair_address(0)) == 1,
+          "six players: points of each placing");
+    check(get(s, multiplayer_pair_address(5) + 4) == 6 && get(s, multiplayer_pair_address(0) + 4) == 1,
+          "six players: next grid count - placing + 1");
+    check(get(s, 0x5e3964) == before, "nothing written past the four original pairs");
+    rank_frontend_multiplayer_scores(s);
+    for (W row = 0; row < 6; ++row)
+        check(get(s, multiplayer_rank_address(row)) == 5 - row && get(s, multiplayer_rank_address(row) + 4) == points[row],
+              "six players: standings row " + std::to_string(row + 1));
+    // Tournament rule 0 (race points) over six.
+    set(s, 0x5df640, 0);
+    award_frontend_tournament_points(s);
+    check(get(s, multiplayer_pair_address(5)) == 20 && get(s, multiplayer_pair_address(4)) == 16,
+          "six players: tournament race points");
+    // Four players: the general entry points are the original functions.
+    FrontendSourceStorage a, b;
+    for (auto *x : {&a, &b})
+    {
+        for (W placing = 1; placing <= 4; ++placing)
+            set(*x, 0x5fcfb4 + placing * 8, points[placing - 1]);
+        set(*x, 0x5e379c, 4);
+        set(*x, 0x61c09c, 4);
+        for (W row = 0; row < 4; ++row)
+            set(*x, 0x61c04c + row * 0x14, row == 2 ? 1 : row == 0 ? 3 : row == 1 ? 2 : 4);
+    }
+    award_frontend_quick_race_points(a);
+    rank_frontend_multiplayer_scores(a);
+    award_frontend_quick_race_points_44d315(b);
+    rank_frontend_multiplayer_scores_44d030(b);
+    check(std::memcmp(a.source_bytes(0x5fcff0, 0x50).data(), b.source_bytes(0x5fcff0, 0x50).data(), 0x50) == 0,
+          "four players: identical to 44D315 and 44D030");
+}
 } // namespace
 int main()
 try
@@ -142,6 +201,7 @@ try
     award();
     tournament();
     rank();
+    six_players();
     std::cout << "{\"passed\":true,\"checks\":" << checks << "}\n";
     return 0;
 }

@@ -10,7 +10,7 @@ void enter_pause_4422c0(PauseLifecycleWorld world)
         return;                                                   // 4422C0..CD
     static_cast<volatile std::uint32_t &>(world.frame_pause) = 1; // 4422D0
     static_cast<volatile std::uint32_t &>(world.age) = 0;         // 4422D6
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < world.hud.controls.count; ++i)
     {
         const auto active =
             static_cast<const volatile std::int32_t &>(world.hud.controls.controllers[i].active); // 4422E5
@@ -28,7 +28,7 @@ void enter_pause_4422c0(PauseLifecycleWorld world)
 }
 void resume_pause_442350(PauseResumeWorld world)
 {
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < world.hud.controls.count; ++i)
     {
         const auto active =
             static_cast<const volatile std::int32_t &>(world.hud.controls.controllers[i].active); // 442359

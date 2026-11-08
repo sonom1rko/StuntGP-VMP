@@ -1,3 +1,4 @@
+#include "sgn/source_multiplayer_scores.hpp"
 #include <algorithm>
 #include "sgn/source_multiplayer_pages.hpp"
 #include "sgn/source_main_page.hpp"
@@ -347,7 +348,7 @@ void draw_table_456c80(FrontendState &f, W page, SourceMenuPageDrawServices &pan
     W y = 0x43340000;
     for (W row = 0; as_signed(row) < as_signed(read(f, 0x5e379c)); ++row)
     {
-        const auto at = 0x5fd010u + row * 12u;
+        const auto at = multiplayer_rank_address(row); // NEW (LAN): rows 5 and 6 in the host extension
         format_46280c<1>(f, language(f, 0x1f), {read(f, at) + 1u}, 0x6250f8, 0x456e66);
         // NEW (player names, requested): a player's arcade name replaces "PLAYER N".
         if (const auto player = read(f, at); player < f.source.multiplayer_names.size() &&

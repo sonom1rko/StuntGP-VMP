@@ -661,7 +661,7 @@ void advance_source_camera_405210(RaceSessionPlatform &platform)
         throw SourceAllocationError(0x405210, "camera dispatcher requires actual source platform");
     auto &w = platform.state();
     SourceCameraGroundQuery ground;
-    for (W i = 0; i < 4; ++i)
+    for (W i = 0; i < w.controls.count; ++i)
     {
         const auto active = w.controls.controllers[i].active; // 405216 before selector publication
         w.controls.current = i;                               // 405218, also for inactive controllers

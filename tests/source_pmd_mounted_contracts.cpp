@@ -52,7 +52,7 @@ void independent_axes(const std::filesystem::path& root){
 void frame_failures(const std::filesystem::path& root){
     for(unsigned failing:{0u,1u,3u})for(bool second:{false,true})for(bool pending:{false,true})for(bool shared:{false,true}){
         Fixture f(root);auto& s=*f.state;auto m=f.model();const auto a=axes(m);const auto allocation=m.allocation();
-        std::array<CameraState,4> expected;std::array<CameraLifecycle,4> expected_life;std::array<CameraVehicle,6> ev;
+        std::array<CameraState,4> expected;std::array<CameraLifecycle,sgn::retail::contact::player::controller_capacity> expected_life;std::array<CameraVehicle,6> ev;
         for(unsigned i=0;i<4;++i){auto& c=s.controls.controllers[i];c.active=i<=failing?1u:2u;c.vehicle=shared?0u:i;
             if(pending){s.camera_lifecycle[i].pending_record=0;s.camera_lifecycle[i].pending_mode=6;c.camera.mode=11;c.camera.pending_lens=1;c.camera.requested_lens=4;}
             expected[i]=c.camera;expected_life[i]=s.camera_lifecycle[i];}

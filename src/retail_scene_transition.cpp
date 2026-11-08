@@ -8,7 +8,7 @@ namespace
 void all_overlays(SceneTransitionWorld &w, std::uint32_t value, std::uint32_t target)
 {
     // 442A40 always leaves4722D0 at controller3, including inactive controls.
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < w.controls.count; ++i)
     {
         w.controls.current = i;
         if (w.controls.controllers[i].active == 1)

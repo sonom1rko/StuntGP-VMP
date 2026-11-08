@@ -677,7 +677,7 @@ void cycle_pause_camera_446bb0(PauseMenuWorld &w)
     if (next - 1u > 3u)
         return;
     const auto current = read(w.lifecycle.hud.controls.current);
-    if (vehicle >= 6 || current >= 4)
+    if (vehicle >= 6 || current >= contact::player::controller_capacity)
         throw FormatError("pause camera target outside physical/controller owner");
     auto settings = w.vehicles.camera_snapshot(vehicle);
     CameraEffectTargets effects;

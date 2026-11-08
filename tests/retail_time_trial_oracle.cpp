@@ -34,7 +34,7 @@ bool apply(Record& b,unsigned entry,SplineView spline) {
         {(*physics)[2],races[2],(*contact)[2],2},{(*physics)[3],races[3],(*contact)[3],3},
         {(*physics)[4],races[4],(*contact)[4],4},{(*physics)[5],races[5],(*contact)[5],5}}};
     contact::player::Controls controls;controls.current=u(b,p+0x34);
-    std::array<ControllerOverlayTransition,4> overlays{};std::array<ControllerHudCountdown,4> hud{};
+    std::array<ControllerOverlayTransition,sgn::retail::contact::player::controller_capacity> overlays{};std::array<ControllerHudCountdown,sgn::retail::contact::player::controller_capacity> hud{};
     static_assert(sizeof(ControllerOverlayTransition)==40&&sizeof(VehicleScorePopup)==0x138);
     auto controllers=[&](bool read){for(unsigned j=0;j<4;++j){const auto at=ca+j*0x74c;auto& c=controls.controllers[j];
         if(read){c.active=i(b,at);c.vehicle=u(b,at+0xac);if(c.vehicle>=6)throw std::runtime_error("controller vehicle");

@@ -120,13 +120,65 @@ void add_opponents_44e350(FrontendState &f)
         put(f, 0x61c2c8, read(f, 0x61c2c8) + 1u);
     }
 }
+// NEW (LAN, six players): a game with more than four players launches its
+// races on the TOURNAMENT roster and result, whose rows hold six.
+bool tournament_roster(W kind, W players)
+{
+    return kind == lan::tournament || players > 4u;
+}
 // NEW (LAN): the human rows' vehicles (grid - 1).
 std::array<unsigned, lan::max_players> lan_vehicles(FrontendState &f, W kind, W players)
 {
     std::array<unsigned, lan::max_players> vehicles{};
     for (W i = 0; i < players && i < lan::max_players; ++i)
-        vehicles[i] = kind == lan::tournament ? read(f, 0x61c20cu + i * 0x20u) - 1u : read(f, 0x61c010u + i * 12u) - 1u;
+        vehicles[i] = tournament_roster(kind, players) ? read(f, 0x61c20cu + i * 0x20u) - 1u
+                                                       : read(f, 0x61c010u + i * 12u) - 1u;
     return vehicles;
+}
+// Player N's physical input (5E3C0C for the first four, none beyond).
+W player_slot(FrontendState &f, W player)
+{
+    return player < 4u ? read(f, 0x5e3c0c + player * 4u) : network_player_slot;
+}
+// 44D420 for any number of players: one random available car per player.
+void random_cars(FrontendState &f)
+{
+    if (as_signed(read(f, 0x5e379c)) <= 4)
+    {
+        random_cars_44d420(f);
+        return;
+    }
+    std::array<W, 64> cars{};
+    W count = 0;
+    for (W car = 1; car < 0x15u; ++car)
+        if (source_car_available_437230(f, car, read(f, 0x5e3790)) != 0 || read(f, 0x5df5d4) != 0)
+            cars[count++] = car;
+    for (W player = 0; player < read(f, 0x5e379c) && player < 6u; ++player)
+    {
+        const auto draw = frontend_rand_463289(f) & 0xffu;
+        const auto index = signed_remainder(draw, count, "44D47D car candidate count is zero");
+        put(f, multiplayer_car_address(player), cars[index]);
+    }
+}
+void format_player_name(FrontendState &f, W player, std::span<std::uint8_t> output, W return_site);
+// The TOURNAMENT roster rows of the 5E379C human players (44E080's shape):
+// physical input, grid, name, car, livery, mode, skill.
+void human_tournament_rows(FrontendState &f)
+{
+    const auto players = read(f, 0x5e379c);
+    put(f, 0x61c2cc, players);
+    put(f, 0x61c2c8, players);
+    for (W i = 0; as_signed(i) < as_signed(players); ++i)
+    {
+        const auto entry = 0x61c208u + i * 0x20u;
+        put(f, entry, player_slot(f, i));
+        put(f, entry + 4u, read(f, multiplayer_pair_address(i) + 4u));
+        format_player_name(f, i + 1u, f.source.source_bytes(entry + 8u, 0x18), 0x44e085);
+        put(f, entry + 0x10u, read(f, multiplayer_car_address(i)));
+        put(f, entry + 0x14u, 0);
+        put(f, entry + 0x18u, 0);
+        put(f, entry + 0x1cu, 0);
+    }
 }
 // NEW (player names, requested): the arcade initials replace "PLAYER N" in
 // the race (selection names, 43AA50 / tournament roster +08) and standings.
@@ -209,7 +261,7 @@ void names_to_quick_race(FrontendState &f, W players)
 // Before 43AC00: the named players' tournament rows (+08, at most 7 bytes and NUL before +10).
 void names_to_tournament(FrontendState &f, W players)
 {
-    for (W i = 0; i < players && i < 4u; ++i)
+    for (W i = 0; i < players && i < 6u; ++i)
     {
         const auto &name = f.source.multiplayer_names[i];
         if (name[0] == 0)
@@ -272,8 +324,8 @@ bool lan_host_players(FrontendState &f)
     lan.close_lobby();
     const auto players = W(lan.players().size());
     put(f, 0x5e379c, players);
-    for (W i = 0; i < players; ++i)
-        put(f, 0x5e3c0c + i * 4u, lan_player_slot(i, 0, read(f, 0x5e37a4)));
+    for (W i = 0; i < players && i < 4u; ++i) // the other PCs' players have no input here
+        put(f, 0x5e3c0c + i * 4u, i == 0 ? read(f, 0x5e37a4) : network_player_slot);
     put(f, 0x5e3c08, 0);
     names_from_lobby(f);
     return true;
@@ -283,10 +335,10 @@ void lan_host_launch(FrontendState &f, W kind)
 {
     auto &lan = lan::session();
     const auto seed = (frontend_rand_463289(f) << 16) ^ frontend_rand_463289(f);
-    const auto tournament = kind == lan::tournament;
+    const auto players = read(f, 0x5e379c);
+    const auto tournament = tournament_roster(kind, players);
     const auto bytes = f.source.source_bytes(tournament ? 0x61c208 : 0x61c008, tournament ? 0xd0 : 0x40);
     const auto id = lan.host_publish_race(static_cast<std::uint8_t>(kind), bytes, seed);
-    const auto players = read(f, 0x5e379c);
     lan.begin_race(id, seed, 0, players, lan_vehicles(f, kind, players));
 }
 // NEW (LAN): a joined PC, in QUICK RACE or TOURNAMENT as the host chose. It
@@ -300,10 +352,10 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
     auto push = [&](W key, W kind) { (void)push_frontend_page_43dfa0(f, key, kind, factory, pages, music); };
     const auto reset_scores = [&] {
         put(f, 0x5fd040, 0);
-        for (W player = 1; player <= 4u; ++player)
+        for (W player = 1; player <= 6u; ++player) // NEW (LAN): players 5 and 6 in the host extension
         {
-            put(f, 0x5fcff0u + (player - 1u) * 8u, 0);
-            put(f, 0x5fcff4u + (player - 1u) * 8u, player);
+            put(f, multiplayer_pair_address(player - 1u), 0);
+            put(f, multiplayer_pair_address(player - 1u) + 4u, player);
         }
     };
     const auto kind = read(f, 0x5e3790);
@@ -332,7 +384,7 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
             put(f, 0x5e3790, lan.game_kind());
             car_candidates(f, lan.game_kind());
             put(f, 0x5e379c, W(lan.players().size()));
-            put(f, 0x5e3798, lan.local_index());
+            put(f, 0x5e3798, lan.local_index() < 4u ? lan.local_index() : 0u); // 5E3954 holds four
             put(f, 0x5e38f4, 0);
             put(f, 0x5ff4a0, read(f, 0x5e37a4));
             push(0x1e, 0xa);
@@ -351,12 +403,12 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
         put(f, 0x5e3790, setup.kind);
         const auto local = read(f, 0x5e37a4);
         const W players = setup.players;
-        const auto tournament = setup.kind == lan::tournament;
+        const auto tournament = tournament_roster(setup.kind, players);
         const W roster = tournament ? 0x61c208 : 0x61c008, stride = tournament ? 0x20 : 12;
         const auto bytes = f.source.source_bytes(roster, tournament ? 0xd0 : 0x40);
         std::copy_n(setup.roster.begin(), bytes.size(), bytes.begin());
-        for (W i = 0; i < players; ++i)
-            put(f, roster + i * stride, lan_player_slot(i, setup.row, local));
+        for (W i = 0; i < players; ++i) // this PC's input drives its row; the others come from the network
+            put(f, roster + i * stride, i == setup.row ? local : network_player_slot);
         put(f, 0x5e379c, players);
         put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
         names_from_setup(f, setup); // the roster rows are the lobby's players
@@ -375,7 +427,7 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
     case 3: {
         lan.end_race();
         const auto tournament = kind == lan::tournament;
-        if (read(f, tournament ? 0x61c2d8 : 0x61c048) != 0)
+        if (read(f, tournament_roster(kind, read(f, 0x5e379c)) ? 0x61c2d8 : 0x61c048) != 0)
         {
             // Left with EXIT: the game ends here. The host closed it: the error, then the list.
             if (lan.host_left())
@@ -385,14 +437,14 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
             return;
         }
         if (tournament)
-            award_frontend_tournament_points_44e13c(f.source);
+            award_frontend_tournament_points(f.source);
         else
-            award_frontend_quick_race_points_44d315(f.source);
+            award_frontend_quick_race_points(f.source);
         put(f, 0x5e3794, 4);
         return;
     }
     case 4:
-        rank_frontend_multiplayer_scores_44d030(f.source);
+        rank_frontend_multiplayer_scores(f.source);
         put(f, 0x5e3798, 0);
         put(f, 0x5ff4a0, read(f, 0x5e37a4));
         push(kind == lan::tournament ? 0x20 : 0x1b, 0x21);
@@ -415,8 +467,7 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
         return;
     case car_states: {
         // Back from Car10: the chosen car, or a random one after ESC.
-        const auto car = read(f, 0x5e38f4) != 0 ? lan::random_car
-                                                : read(f, 0x5e3954 + lan.local_index() * 4u);
+        const auto car = read(f, 0x5e38f4) != 0 ? lan::random_car : read(f, 0x5e3954 + read(f, 0x5e3798) * 4u);
         lan.set_car(static_cast<std::uint8_t>(car));
         put(f, 0x5e3798, 0);
         put(f, 0x5e3794, 1);
@@ -500,7 +551,8 @@ void prepare_frontend_multiplayer_race_43aa50(FrontendState &f, W roster, W resu
         if (grid >= world.selection.size())
             throw FormatError("43AB64 grid leaves the six source selection owners");
         auto &selected = world.selection[grid];
-        bind_frontend_race_input(launch, read(f, at), grid, player); // 43A760, EBX player number
+        if (read(f, at) != network_player_slot) // NEW (LAN): another PC's player has no input here
+            bind_frontend_race_input(launch, read(f, at), grid, player); // 43A760, EBX player number
         const std::span<std::uint8_t> name{reinterpret_cast<std::uint8_t *>(selected.name.data()),
                                            selected.name.size()}; // 60D78C row +10
         format_player_name(f, player, name, 0x43ab97);
@@ -537,10 +589,10 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         put(f, 0x5e395c, 0);
         put(f, 0x5fd040, 0);
         put(f, 0x5e3960, 0);
-        for (W player = 1; player <= 4u; ++player)
+        for (W player = 1; player <= 6u; ++player) // NEW (LAN): players 5 and 6 in the host extension
         {
-            put(f, 0x5fcff0u + (player - 1u) * 8u, 0);
-            put(f, 0x5fcff4u + (player - 1u) * 8u, player);
+            put(f, multiplayer_pair_address(player - 1u), 0);
+            put(f, multiplayer_pair_address(player - 1u) + 4u, player);
         }
         put(f, 0x5e3794, 1);
         return;
@@ -581,7 +633,7 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         put(f, 0x5e3794, 3);
         return;
     case 3: { // 44D23C
-        random_cars_44d420(f);
+        random_cars(f); // NEW (LAN): 44D420 for up to six
         if (read(f, 0x5e3964) != 0)
         {
             put(f, 0x5e3794, as_signed(read(f, 0x5fd040)) <= 0 ? 1u : 5u);
@@ -589,17 +641,29 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         }
         put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
         const auto players = read(f, 0x5e379c);
-        put(f, 0x61c038, players);
-        for (W i = 0; as_signed(i) < as_signed(players); ++i)
+        if (players > 4u)
         {
-            put(f, 0x61c008 + i * 12u, read(f, 0x5e3c0c + i * 4u));
-            put(f, 0x61c00c + i * 12u, read(f, 0x5e3954 + i * 4u));
-            put(f, 0x61c010 + i * 12u, read(f, 0x5fcff4 + i * 8u));
+            // NEW (LAN, six players): the same race on the TOURNAMENT roster, humans only.
+            human_tournament_rows(f);
+            names_to_tournament(f, players);
+            put(f, 0x61c2d0, read(f, 0x5e39d4));
+            put(f, 0x61c2d4, read(f, 0x5e39d8));
+            prepare_frontend_tournament_race_43ac00(f, 0x61c208, 0x61c2d8);
         }
-        put(f, 0x61c03c, read(f, 0x5e39d4));
-        put(f, 0x61c040, read(f, 0x5e39d8));
-        prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
-        names_to_quick_race(f, players); // NEW (player names)
+        else
+        {
+            put(f, 0x61c038, players);
+            for (W i = 0; as_signed(i) < as_signed(players); ++i)
+            {
+                put(f, 0x61c008 + i * 12u, read(f, 0x5e3c0c + i * 4u));
+                put(f, 0x61c00c + i * 12u, read(f, 0x5e3954 + i * 4u));
+                put(f, 0x61c010 + i * 12u, read(f, 0x5fcff4 + i * 8u));
+            }
+            put(f, 0x61c03c, read(f, 0x5e39d4));
+            put(f, 0x61c040, read(f, 0x5e39d8));
+            prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
+            names_to_quick_race(f, players); // NEW (player names)
+        }
         if (lan_host)
             lan_host_launch(f, lan::quick_race); // NEW (LAN)
         put(f, 0x5e3794, 4);
@@ -608,13 +672,13 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
     }
     case 4: // 44D2F9
         lan.end_race(); // NEW (LAN): no effect without a LAN race
-        if (read(f, 0x61c048) != 0)
+        if (read(f, read(f, 0x5e379c) > 4u ? 0x61c2d8 : 0x61c048) != 0) // NEW (LAN): six players' result
         {
             put(f, 0x5e3794, 7);
             return;
         }
-        award_frontend_quick_race_points_44d315(f.source);
-        rank_frontend_multiplayer_scores_44d030(f.source);
+        award_frontend_quick_race_points(f.source); // 44D315, or the same rule for six players
+        rank_frontend_multiplayer_scores(f.source); // 44D030, or the same for six
         put(f, 0x5e3794, 5);
         return;
     case 5: // 44D374: Results33
@@ -689,6 +753,8 @@ void prepare_frontend_tournament_race_43ac00(FrontendState &f, W roster, W resul
         options.split = 3;
         break;
     case 4:
+    case 5: // NEW (LAN, six players): split 4, players 5 and 6 below
+    case 6:
         options.split = 4;
         break;
     default:
@@ -715,11 +781,17 @@ void prepare_frontend_tournament_race_43ac00(FrontendState &f, W roster, W resul
         if (read(f, at) != 0)
         {
             selected.control = 0;
-            bind_frontend_race_input(launch, read(f, at), grid, row + 1u); // 43A760
+            if (read(f, at) != network_player_slot) // NEW (LAN): another PC's player has no input here
+                bind_frontend_race_input(launch, read(f, at), grid, row + 1u); // 43A760
             if (row == 0)
                 world.trial_selection.split_selection = grid; // 60D754
             else if (row - 1u < world.other_selected_vehicles.size())
                 world.other_selected_vehicles[row - 1u] = grid; // 60D758..
+            else if (row - 4u < launch.extra_selected_vehicles.size())
+            {
+                launch.extra_selected_vehicles[row - 4u] = grid; // NEW (LAN): players 5 and 6
+                launch.extra_players = row - 3u;
+            }
             else
                 throw FormatError("43AD85 human row leaves the four split selection words");
             prepare_frontend_stock_configuration_43a430(f, selected, read(f, at + 0x10u), 0);
@@ -761,10 +833,10 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
         put(f, 0x5e3960, 0);
         put(f, 0x5e3964, 0);
         put(f, 0x5e38f4, 0);
-        for (W player = 1; player <= 4u; ++player)
+        for (W player = 1; player <= 6u; ++player) // NEW (LAN): players 5 and 6 in the host extension
         {
-            put(f, 0x5fcff0u + (player - 1u) * 8u, 0);
-            put(f, 0x5fcff4u + (player - 1u) * 8u, player);
+            put(f, multiplayer_pair_address(player - 1u), 0);
+            put(f, multiplayer_pair_address(player - 1u) + 4u, player);
         }
         push(0x1c, 0x14);
         put(f, 0x5e3794, 1);
@@ -823,7 +895,7 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
             put(f, 0x5e3794, 5);
             return;
         }
-        random_cars_44d420(f); // 44E2B0 is the same body
+        random_cars(f); // 44E2B0 is the same body; NEW (LAN): up to six players
         put(f, 0x5e3794, 6);
         return;
     case 5: // 44DF07
@@ -880,20 +952,8 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
         }
         put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
         const auto players = read(f, 0x5e379c);
-        put(f, 0x61c2cc, players);
-        put(f, 0x61c2c8, players);
-        for (W i = 0; as_signed(i) < as_signed(players); ++i)
-        {
-            const auto entry = 0x61c208u + i * 0x20u;
-            put(f, entry, read(f, 0x5e3c0c + i * 4u));
-            put(f, entry + 4u, read(f, 0x5fcff4 + i * 8u));
-            // 44E080: name into +8; the 24 bytes up to the row end are its owner.
-            format_player_name(f, i + 1u, f.source.source_bytes(entry + 8u, 0x18), 0x44e085);
-            put(f, entry + 0x10u, read(f, 0x5e3954 + i * 4u));
-            put(f, entry + 0x14u, 0);
-            put(f, entry + 0x18u, 0);
-            put(f, entry + 0x1cu, 0);
-        }
+        // 44E080 rows; NEW (LAN): players 5 and 6 from the host extension.
+        human_tournament_rows(f);
         names_to_tournament(f, players); // NEW (player names)
         add_opponents_44e350(f);
         put(f, 0x61c2d0, read(f, 0x5e39d4));
@@ -913,12 +973,12 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
             put(f, 0x5e3794, 0xb);
             return;
         }
-        award_frontend_tournament_points_44e13c(f.source);
+        award_frontend_tournament_points(f.source); // 44E13C, or the same rules for six players
         put(f, 0x5e3794, 9);
         return;
     case 9: // 44E1C6: Standings33
         put(f, 0x5e3798, 0);
-        rank_frontend_multiplayer_scores_44d030(f.source);
+        rank_frontend_multiplayer_scores(f.source); // 44D030, or the same for six
         put(f, 0x5ff4a0, read(f, 0x5e3c0c + read(f, 0x5e3798) * 4u));
         push(0x20, 0x21);
         put(f, 0x5e3794, 0xa);
@@ -955,11 +1015,11 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
             put(f, 0x5e3794, 0xb);
             return;
         }
-        random_cars_44d420(f);
+        random_cars(f);
         const auto &players = lan.players();
         for (W i = 0; i < players.size() && i < lan::max_players; ++i)
             if (players[i].car != 0 && players[i].car != lan::random_car)
-                put(f, 0x5e3954 + i * 4u, players[i].car);
+                put(f, multiplayer_car_address(i), players[i].car);
         put(f, 0x5e3798, 0);
         put(f, 0x5e3794, 6);
         return;

@@ -20,10 +20,10 @@ void set_overlay_transition(ControllerOverlayTransition &state, std::uint32_t ki
     state.flags = flags;
     state.rate = !(rate >= 1) ? vehicle_f32(double(rate) - std::bit_cast<float>(0x3d4ccccdu)) : rate;
 }
-void set_hud_countdown(std::span<ControllerHudCountdown, 4> hud, unsigned controller, unsigned &selected_hud,
+void set_hud_countdown(std::span<ControllerHudCountdown, contact::player::controller_capacity> hud, unsigned controller, unsigned &selected_hud,
                        std::uint32_t ticks)
 {
-    if (controller >= 4)
+    if (controller >= contact::player::controller_capacity)
         throw std::out_of_range("HUD controller slot");
     selected_hud = controller;
     auto &state = hud[controller];
@@ -60,7 +60,7 @@ bool place_vehicle_at_distance(VehicleResetWorld &world, unsigned target, float 
 }
 bool start_time_trial(TimeTrialStartWorld &world, std::uint32_t rolling_start_offset)
 {
-    if (world.controls.current >= 4)
+    if (world.controls.current >= contact::player::controller_capacity)
         throw std::out_of_range("Time Trial controller selector");
     for (unsigned i = 0; i < 6; ++i)
         if (world.vehicles[i].id != i)

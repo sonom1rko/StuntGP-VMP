@@ -955,9 +955,16 @@ void Session::send_inputs()
     if (role_ == Role::client)
         send_host(packet, build(max_players, client_redundancy));
     else
+    {
+        // Each joined PC gets every other row: fewer repeats with more rows, so
+        // the packet stays one datagram (8 for up to 4 players, 7 for 6).
+        const auto others = std::max(1u, rows_ - 1u);
+        const auto window = std::clamp<std::uint32_t>(
+            std::uint32_t((sizeof packet - inputs_header) / (entry_bytes * others)), 3u, relay_redundancy);
         for (unsigned i = 0; i < peers_.size(); ++i)
             if (peers_[i].size != 0)
-                send_to(packet, build(i + 1, relay_redundancy), peers_[i].address.data(), peers_[i].size);
+                send_to(packet, build(i + 1, window), peers_[i].address.data(), peers_[i].size);
+    }
 }
 void Session::report_hash(std::uint32_t tick, std::uint64_t hash)
 {

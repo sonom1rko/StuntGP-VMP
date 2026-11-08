@@ -44,7 +44,7 @@ W vehicle(const RaceSessionState &w, W site)
 }
 W controller(const RaceSessionState &w, W site)
 {
-    if (w.controls.current >= 4)
+    if (w.controls.current >= contact::player::controller_capacity)
         gap(site, 0, "trial current controller outside source four-slot bank");
     return w.controls.current;
 }

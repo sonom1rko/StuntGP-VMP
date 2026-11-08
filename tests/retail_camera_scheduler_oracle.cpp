@@ -33,7 +33,7 @@ int main(int argc,char** argv) {
         catch(const std::invalid_argument&){rejected=true;}
         if(!rejected || current!=3 || valid.position.x!=1 || selected!=2)
             throw std::runtime_error("unsupported camera partially advanced an earlier slot");
-        contact::player::Controls controls;std::array<CameraLifecycle,4> controls_life;
+        contact::player::Controls controls;std::array<CameraLifecycle,sgn::retail::contact::player::controller_capacity> controls_life;
         controls.current=3;controls.controllers[2].active=1;controls.controllers[2].vehicle=5;
         auto borrowed=camera_controls_rig(controls,controls_life,4);
         if(borrowed.current_slot!=&controls.current || borrowed.slots[2].state!=&controls.controllers[2].camera ||
@@ -52,7 +52,7 @@ int main(int argc,char** argv) {
             for(auto* group:{&c,&expected_c})for(auto& bytes:*group){bytes.resize(camera_size);read(in,bytes.data(),bytes.size());}
             for(auto* group:{&v,&expected_v})for(auto& bytes:*group){bytes.resize(vehicle_size);read(in,bytes.data(),bytes.size());}
             read(in,expected_globals.data(),sizeof(expected_globals));
-            std::array<CameraState,4> states;std::array<CameraLifecycle,4> lives;std::array<CameraVehicle,6> vehicles;
+            std::array<CameraState,4> states;std::array<CameraLifecycle,sgn::retail::contact::player::controller_capacity> lives;std::array<CameraVehicle,6> vehicles;
             std::array<CameraRaceContext,6> race;Reset reset;
             for(std::size_t i=0;i<6;++i) {
                 Bytes dummy=c[0];CameraState ignored;transfer(dummy,v[i],ignored,vehicles[i],true);

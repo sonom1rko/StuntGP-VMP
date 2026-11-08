@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_camera.hpp"
 #include <optional>
 #include <string_view>
@@ -68,7 +69,7 @@ struct CameraRig
 };
 // This is a borrowed invocation view. States and the current-slot selector are
 // owned by the player Controls object; the rig does not duplicate their state.
-CameraRig camera_controls_rig(contact::player::Controls &, std::array<CameraLifecycle, 4> &,
+CameraRig camera_controls_rig(contact::player::Controls &, std::array<CameraLifecycle, contact::player::controller_capacity> &,
                               std::uint32_t current_vehicle_slot);
 // Complete 00405210 dispatcher for all modes except mounted6/spline7. Those
 // modes require extra world inputs and are rejected before mutation. The

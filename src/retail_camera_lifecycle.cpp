@@ -293,7 +293,7 @@ void camera_tick(CameraRig &rig, std::array<CameraVehicle, 6> &vehicles, const s
     }
     *rig.current_slot = 0;
 }
-CameraRig camera_controls_rig(contact::player::Controls &controls, std::array<CameraLifecycle, 4> &life,
+CameraRig camera_controls_rig(contact::player::Controls &controls, std::array<CameraLifecycle, contact::player::controller_capacity> &life,
                               std::uint32_t current_vehicle_slot)
 {
     CameraRig rig;

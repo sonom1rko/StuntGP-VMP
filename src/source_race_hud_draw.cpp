@@ -151,7 +151,12 @@ class SourceHud final : public RaceHudSourceEnergy
     {
         const auto slot = current_vehicle(0x44ac99);
         const auto &p = w.vehicles.physics[slot].auxiliary_displacement;
-        if (sgn_hud_displacement_x87(&p.x, w.hud_layout.data(), &w.selected_hud) == 0)
+        // NEW (LAN, six players): the 44AC90 kernel indexes four layouts; HUD 4
+        // and 5 pass their own layout as layout 0, the same stores.
+        const unsigned first = 0;
+        const bool extra = w.selected_hud >= 4u && w.selected_hud < w.hud_layout.size();
+        if (sgn_hud_displacement_x87(&p.x, w.hud_layout.data() + (extra ? w.selected_hud : 0u),
+                                     extra ? &first : &w.selected_hud) == 0)
             throw SourceAllocationError(0x44ad0a, "HUD selected identity outside source owner");
     }
     void wrong_way()

@@ -44,7 +44,7 @@ std::array<std::string_view, 6> names(const RaceSessionState &s)
 }
 VehicleTrailProjection projection(const RaceSessionState &s)
 {
-    if (s.controls.current >= 4)
+    if (s.controls.current >= contact::player::controller_capacity)
         throw FormatError("vehicle world current controller");
     const auto &v = s.viewport;
     return {s.frame_world_view,

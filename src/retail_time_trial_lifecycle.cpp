@@ -8,7 +8,7 @@ namespace
 unsigned selected(const TimeTrialLifecycleWorld &world)
 {
     const auto &controls = world.race.controls;
-    if (controls.current >= 4 || controls.controllers[controls.current].vehicle >= 6)
+    if (controls.current >= contact::player::controller_capacity || controls.controllers[controls.current].vehicle >= 6)
         throw FormatError("trial lifecycle controller identity");
     return controls.controllers[controls.current].vehicle;
 }

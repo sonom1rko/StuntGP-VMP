@@ -212,7 +212,7 @@ unsigned audio_listener(const AudioDriver &d, Vec3 position)
         return 0;
     unsigned selected = 0;
     float best = std::bit_cast<float>(0x5268d4a5u);
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < d.controls.count; ++i)
     {
         const auto &controller = d.controls.controllers[i];
         if (controller.active != 1)

@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_polygon_submission.hpp"
 #include "sgn/retail_hud_lifetime.hpp"
 
@@ -12,7 +13,7 @@ struct LoadingQuadWorld
     std::span<const PolygonSubmissionMaterial> materials; // 6227D4 source texture identities
     const ViewportState &viewport;
     const contact::player::Controls &controls;
-    std::span<const ControllerOverlayTransition, 4> overlays;
+    std::span<const ControllerOverlayTransition, contact::player::controller_capacity> overlays;
     const std::uint32_t &tile_material_base; // 61B628
     const std::uint32_t &loading_fade;       // 61B630
     const std::uint32_t &pause_a;            // 61294C

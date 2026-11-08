@@ -22,7 +22,7 @@ void validate(const NormalRaceLifecycleWorld &w)
 {
     if (w.game_type != 2 || (w.race.clock.game_mode != 1 && w.race.clock.game_mode != 2) || w.split != 0)
         throw FormatError("normal race requires local game_type2 and mode1/2");
-    if (w.race.controls.current >= 4 || w.race.current_slot >= 6 || w.selected_hud >= 4)
+    if (w.race.controls.current >= contact::player::controller_capacity || w.race.current_slot >= 6 || w.selected_hud >= contact::player::controller_capacity)
         throw FormatError("normal race world identity");
     for (const auto &c : w.race.controls.controllers)
         if (c.active == 1 && c.vehicle >= 6)
@@ -59,7 +59,7 @@ void overlay(NormalRaceLifecycleWorld &w, std::uint32_t hold, std::uint32_t dela
 void all_overlay(NormalRaceLifecycleWorld &w, std::uint32_t hold, std::uint32_t delay, std::uint32_t flags,
                  std::uint32_t from, std::uint32_t to, float rate)
 {
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < w.race.controls.count; ++i)
     {
         w.race.controls.current = i;
         if (w.race.controls.controllers[i].active == 1)
@@ -419,7 +419,7 @@ void tick_normal_race_lifecycle(NormalRaceLifecycleWorld &w)
             disable_vehicle_control(race.race[i], race.physics[i]);
     if (clock.game_mode == 1)
         return;
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < race.controls.count; ++i)
     {
         auto &controller = race.controls.controllers[i];
         if (controller.active != 1)
@@ -446,7 +446,7 @@ void validate_challenge(const ChallengeRaceLifecycleWorld &w)
     if (shared.game_type != 3 || shared.split != 0 || (race.clock.game_mode != 1 && race.clock.game_mode != 3) ||
         race.clock.lap_count != 100)
         throw FormatError("challenge lifecycle requires local game_type3, mode1/3 and lap_count100");
-    if (race.current_slot >= 6 || race.controls.current >= 4 ||
+    if (race.current_slot >= 6 || race.controls.current >= contact::player::controller_capacity ||
         race.controls.controllers[race.controls.current].vehicle >= 6)
         throw FormatError("challenge lifecycle identity outside source slots");
     if (&w.countdown.clock != &race.clock || &w.countdown.controls != &race.controls ||

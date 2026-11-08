@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_normal_race_lifecycle.hpp"
 #include "sgn/retail_level_selection.hpp"
 #include "sgn/vehicle_progression.hpp"
@@ -33,7 +34,7 @@ struct SceneTransitionWorld
     const std::uint32_t &suppress_exit_overlay; // 612BF0
     const std::uint32_t &frame_pause;           // 61294C
     contact::player::Controls &controls;        // 4722D0 + four shared controllers
-    std::span<ControllerOverlayTransition, 4> overlays;
+    std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
     std::uint32_t &sound_output;       // 48979C
     std::uint32_t &music_stream_delay; // 62E100
     std::uint32_t &music_gain_step;    // 62E108

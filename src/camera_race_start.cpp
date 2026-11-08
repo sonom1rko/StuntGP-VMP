@@ -12,7 +12,7 @@ float f32(double value)
 }
 void valid_current(const CameraRaceStartView &view)
 {
-    if (view.controls.current >= 4)
+    if (view.controls.current >= contact::player::controller_capacity)
         throw std::out_of_range("race camera current controller");
 }
 void valid_vehicle(std::uint32_t slot)

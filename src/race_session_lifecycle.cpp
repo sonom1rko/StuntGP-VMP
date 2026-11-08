@@ -104,7 +104,7 @@ void request_challenge_scene_transition(RaceSessionState &s)
                                             race.race_timer, race.total_ticks,       race.stunt_score};
         }
     if (p.field_612bf0 != 1)
-        for (unsigned i = 0; i < 4; ++i)
+        for (unsigned i = 0; i < s.controls.count; ++i)
         {
             s.controls.current = i;
             if (s.controls.controllers[i].active == 1)

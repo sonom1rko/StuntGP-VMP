@@ -12,12 +12,12 @@ float f32(double value)
 using sgn::bit_reinterpret::as_float;
 void selected(const RaceHudView &view)
 {
-    if (view.selected_hud >= 4)
+    if (view.selected_hud >= contact::player::controller_capacity)
         throw FormatError("selected HUD outside four controllers");
 }
 void current(const RaceHudView &view)
 {
-    if (view.controls.current >= 4)
+    if (view.controls.current >= contact::player::controller_capacity)
         throw FormatError("HUD current controller outside four slots");
 }
 void clear_all_notices(contact::player::Controls &controls)
@@ -28,7 +28,7 @@ void clear_all_notices(contact::player::Controls &controls)
 } // namespace
 HudElementView hud_element(RaceHudView view, unsigned hud, unsigned element)
 {
-    if (hud >= 4 || element >= 18)
+    if (hud >= contact::player::controller_capacity || element >= 18)
         throw FormatError("HUD element outside native storage");
     auto &layout = view.layouts[hud];
     if (element == 0)
@@ -97,7 +97,7 @@ void initialize_selected_hud_layout(RaceHudView view)
 void initialize_all_hud_layouts(RaceHudView view)
 {
     current(view);
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < view.controls.count; ++i)
     {
         view.selected_hud = i;
         initialize_selected_hud_layout(view);
@@ -166,7 +166,7 @@ void arm_race_hud_countdown(RaceHudView view, std::span<const VehicleState, 6> v
     const auto original = static_cast<const volatile unsigned &>(view.controls.current); // 447BD1, pointer identity
                                                                                          // only
     static_cast<volatile unsigned &>(view.controls.current) = 0; // 447BDB, before first vehicle read
-    for (unsigned visit = 0; visit < 4; ++visit)
+    for (unsigned visit = 0; visit < view.controls.count; ++visit)
     {
         const auto controller = static_cast<const volatile unsigned &>(view.controls.current);
         if (controller >= view.controls.controllers.size())

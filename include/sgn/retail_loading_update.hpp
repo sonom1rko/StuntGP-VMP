@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_frontend_clock.hpp"
 #include "sgn/retail_hud_lifetime.hpp"
 
@@ -11,7 +12,7 @@ struct LoadingPresentationUpdateWorld
     const std::uint32_t &fixed_mode_a; // 60F2AC
     const std::uint32_t &fixed_mode_b; // 60DF9C
     contact::player::Controls &controls;
-    std::span<ControllerOverlayTransition, 4> overlays;
+    std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
     std::span<const std::uint32_t, 64> keys;    // RaceInitializationState.fields_62d480
     std::span<std::uint32_t, 64> previous_keys; // same owner's fields_62dcf0
 };

@@ -534,13 +534,19 @@ struct FrontendSourceStorage
     // NEW (LAN menu): the multiplayer page rows with the LAN rows, at a host address.
     static constexpr std::uint32_t host_multi_rows_base = 0x7e240000u;
     std::array<std::uint32_t, 48> host_multi_rows{};
+    // NEW (LAN, six players): players 5 and 6's {score, grid} pairs (words 0..3,
+    // after 5FCFF0..5FD00F) and standings rows 5 and 6 {player, score, grid}
+    // (words 4..9, after 5FD010..5FD03F) and their cars (words 10..11, after
+    // 5E3954..5E3963), at a host address.
+    static constexpr std::uint32_t host_extra_scores_base = 0x7e260000u;
+    std::array<std::uint32_t, 12> host_extra_scores{};
     // NEW (LAN menu): the LAN page's MenuText descriptor (words 0..10) and rows (from word 16).
     static constexpr std::uint32_t host_lan_rows_base = 0x7e250000u;
     std::array<std::uint32_t, 96> host_lan_rows{};
     // NEW (player names, requested): the arcade initials (page 9) of the
     // players of the current multiplayer game, by player number; empty keeps
     // the original "PLAYER N". Not a source address.
-    std::array<std::array<char, 16>, 4> multiplayer_names{};
+    std::array<std::array<char, 16>, 6> multiplayer_names{};
     bool multiplayer_names_asked{}; // this local game already asked every player
     SceneLifecycleState scene;
     std::uint32_t race_return_selector{};                               // 5DF528

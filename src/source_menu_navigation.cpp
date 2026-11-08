@@ -101,7 +101,7 @@ void update_frontend_navigation_43eff0(FrontendState &frontend, SourceNavigation
     if (percent < minimum)
         percent = minimum;
     auto &world = frontend.world();
-    if (world.controls.current >= 4)
+    if (world.controls.current >= contact::player::controller_capacity)
         throw FormatError("frontend overlay controller outside source owner");
     set_overlay_transition(world.overlays[world.controls.current], 2, 1, 0, 0, std::bit_cast<std::uint32_t>(percent),
                            std::bit_cast<std::uint32_t>(percent), 1.0f); // 442AD0

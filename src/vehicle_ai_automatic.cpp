@@ -198,7 +198,7 @@ void apply_ai_pedals(AiAutomaticVehicle car, AiAutomaticGlobals &g)
 void update_player_start_throttle(std::span<AiAutomaticVehicle, 6> cars, unsigned current,
                                   const AiPlayerPrelude &context)
 {
-    if (current >= 6 || context.controls.current >= 4)
+    if (current >= 6 || context.controls.current >= contact::player::controller_capacity)
         throw FormatError("player prestart current identity");
     const auto selected = context.controls.controllers[context.controls.current].vehicle;
     if (selected >= 6)

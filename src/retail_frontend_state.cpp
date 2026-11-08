@@ -95,6 +95,8 @@ std::span<std::uint8_t> FrontendSourceStorage::source_bytes(std::uint32_t addres
         return bytes(host_multi_rows).subspan(address - host_multi_rows_base, size);
     if (contains(host_lan_rows_base, sizeof(host_lan_rows), address, size))
         return bytes(host_lan_rows).subspan(address - host_lan_rows_base, size);
+    if (contains(host_extra_scores_base, sizeof(host_extra_scores), address, size))
+        return bytes(host_extra_scores).subspan(address - host_extra_scores_base, size);
     if (contains(0x488618, sizeof(multiplayer_page_data_488618), address, size))
         return bytes(multiplayer_page_data_488618).subspan(address - 0x488618, size);
     if (contains(0x6250b8, sizeof(join_countdown_text_6250b8), address, size))
@@ -340,6 +342,8 @@ std::uint32_t &FrontendSourceStorage::source_word(std::uint32_t address)
         return host_multi_rows[(address - host_multi_rows_base) / 4];
     if (contains(host_lan_rows_base, sizeof(host_lan_rows), address, 4))
         return host_lan_rows[(address - host_lan_rows_base) / 4];
+    if (contains(host_extra_scores_base, sizeof(host_extra_scores), address, 4))
+        return host_extra_scores[(address - host_extra_scores_base) / 4];
     if (contains(0x488618, sizeof(multiplayer_page_data_488618), address, 4))
         return multiplayer_page_data_488618[(address - 0x488618) / 4];
     if (contains(0x6250b8, sizeof(join_countdown_text_6250b8), address, 4))

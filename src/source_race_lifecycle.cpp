@@ -50,7 +50,7 @@ class Lifecycle final
     }
     W controller(W site) const
     {
-        if (w_.controls.current >= 4)
+        if (w_.controls.current >= contact::player::controller_capacity)
             missing(site, 0, "lifecycle reached controller outside actual four-slot source bank");
         return w_.controls.current;
     }
@@ -645,7 +645,7 @@ class Lifecycle final
     }
     void result_phase(W element, W phase)
     { // 447A90/447AA0 also reach the source notice alias.
-        if (w_.selected_hud >= 4)
+        if (w_.selected_hud >= contact::player::controller_capacity)
             missing(0x447a90, 0, "results selected HUD outside four source owners");
         if (element < 18)
         {
@@ -671,7 +671,7 @@ class Lifecycle final
     void all_overlay(W hold, W duration, W flags, W value, W target, float rate)
     {                               // 442A40, selected controller left at3.
         double carried_rate = rate; // 442A46 loads once; each active controller subtracts from the same ST0.
-        for (W i = 0; i < 4; ++i)
+        for (W i = 0; i < w_.controls.count; ++i)
         {
             w_.controls.current = i;
             if (w_.controls.controllers[i].active != 1)
@@ -938,7 +938,7 @@ class Lifecycle final
         {
         case 2:
         case 5:
-            for (W i = 0; i < 4; ++i)
+            for (W i = 0; i < w_.controls.count; ++i)
                 if (w_.controls.controllers[i].active == 1)
                 {
                     const auto selected_vehicle = w_.controls.controllers[i].vehicle;

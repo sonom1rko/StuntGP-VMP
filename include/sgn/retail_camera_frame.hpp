@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_vehicle_storage.hpp"
 #include "sgn/retail_light_effects.hpp"
 #include "sgn/retail_world_globals.hpp"
@@ -13,8 +14,8 @@ struct CameraFrameWorld
 {
     VehicleStorage &vehicles;
     contact::player::Controls &controls;
-    std::array<CameraLifecycle, 4> &lifecycle;
-    std::array<CameraPresentationState, 4> &presentation;
+    std::array<CameraLifecycle, contact::player::controller_capacity> &lifecycle;
+    std::array<CameraPresentationState, contact::player::controller_capacity> &presentation;
     const CameraBank &bank;
     const ModelTransform &template_pose; // required live4864E8 owner, never cached
     CameraSessionState &session;
@@ -26,7 +27,7 @@ struct CameraFrameWorld
     unsigned &current_vehicle;
     std::uint32_t &selected_preset;
     const std::uint32_t &split_setting;
-    std::array<ControllerOverlayTransition, 4> &overlays;
+    std::array<ControllerOverlayTransition, contact::player::controller_capacity> &overlays;
     contact::solver::Workspace &contact_workspace;
     contact::ContactCastState &contact_cast;
     PmdLightBank &lights;

@@ -225,6 +225,88 @@ try
     a.acknowledge_host_left();
     check(!a.host_left(), "the error is acknowledged");
     a.stop();
+
+    // Six PCs: a full game is not listed; six rows race in lockstep.
+    {
+        std::array<Session, 6> pc;
+        std::vector<Session *> six;
+        for (auto &p : pc)
+            six.push_back(&p);
+        pc[0].start_host();
+        for (unsigned i = 1; i < 6; ++i)
+            pc[i].start_client();
+        check(pump(six, [&] {
+            for (unsigned i = 1; i < 6; ++i)
+                if (pc[i].hosts().empty())
+                    return false;
+            return true;
+        }), "five PCs list the host");
+        for (unsigned i = 1; i < 6; ++i)
+        {
+            pc[i].join(0);
+            check(pump(six, [&] { return pc[i].connected(); }), "PC " + std::to_string(i) + " joined");
+        }
+        check(pc[0].players().size() == 6, "six players");
+        {
+            Session seventh;
+            seventh.start_client();
+            auto with7 = six;
+            with7.push_back(&seventh);
+            check(!pump(with7, [&] { return !seventh.hosts().empty(); }, 1200), "a full game is not listed");
+            seventh.stop();
+        }
+        for (auto &p : pc)
+            p.set_ready(true);
+        check(pump(six, [&] { return pc[0].all_ready(); }), "six ready");
+        pc[0].close_lobby();
+        std::array<std::uint8_t, roster_bytes> roster{};
+        const auto id = pc[0].host_publish_race(quick_race, roster, 99);
+        check(pump(six, [&] {
+            for (unsigned i = 1; i < 6; ++i)
+                if (!pc[i].race_pending())
+                    return false;
+            return true;
+        }), "race reaches five PCs");
+        std::array<unsigned, max_players> cars{0, 1, 2, 3, 4, 5};
+        pc[0].begin_race(id, 99, 0, 6, cars);
+        for (unsigned i = 1; i < 6; ++i)
+        {
+            const auto setup = pc[i].take_race();
+            check(setup.row == i && setup.players == 6, "row of PC " + std::to_string(i));
+            pc[i].begin_race(id, 99, setup.row, 6, cars);
+        }
+        constexpr std::uint32_t steps = 300;
+        std::array<std::vector<std::array<TickInput, max_players>>, 6> seen6;
+        for (auto &v : seen6)
+            v.resize(steps);
+        std::array<std::uint32_t, 6> done6{};
+        std::uint32_t loop6 = 0;
+        const auto start6 = std::chrono::steady_clock::now();
+        while (*std::min_element(done6.begin(), done6.end()) < steps)
+        {
+            if (std::chrono::steady_clock::now() - start6 > std::chrono::seconds(40))
+                throw std::runtime_error("six-PC lockstep stalled");
+            for (auto &p : pc)
+                p.poll();
+            ++loop6;
+            for (unsigned i = 0; i < 6; ++i)
+            {
+                if (done6[i] >= steps || loop6 % (i % 3 + 1) != 0 || !pc[i].ready())
+                    continue;
+                pc[i].set_latest_local(controls(i, done6[i] + Session::input_delay));
+                seen6[i][done6[i]] = pc[i].consume();
+                ++done6[i];
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        for (std::uint32_t t = 0; t < steps; ++t)
+            for (unsigned i = 1; i < 6; ++i)
+                check(seen6[i][t] == seen6[0][t], "six PCs see the same controls");
+        for (unsigned row = 0; row < 6; ++row)
+            check(seen6[0][steps - 1][row] == controls(row, steps - 1), "every row's own controls");
+        for (auto &p : pc)
+            p.stop();
+    }
     std::cout << "{\"passed\":true,\"checks\":" << checks << "}\n";
     return 0;
 }
