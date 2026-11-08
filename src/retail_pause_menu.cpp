@@ -6,6 +6,7 @@
 #include "sgn/host_menu_arrow.hpp"
 #include "sgn/menu_keyboard_acquisition.hpp"
 #include "sgn/bit_reinterpret.hpp"
+#include "sgn/lan_activity.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -109,6 +110,8 @@ void meter(PauseMenuDrawWorld &w, std::uint32_t value, float x, float y)
 void update_pause_rows_446c20(PauseMenuDrawWorld &w)
 {
     store(w.menu.rows[1].enabled, read(w.render_b) != 1u ? 1u : 0u);
+    if (sgn::lan::race_running)
+        store(w.menu.rows[1].enabled, 0u); // NEW (LAN): RESTART would restart the race on this PC only
     if (read(w.clock.game_mode) == 3u)
         store(w.menu.rows[6].enabled, 0u);
     else

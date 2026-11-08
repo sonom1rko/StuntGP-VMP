@@ -1,5 +1,6 @@
 #include "sgn/source_application_window_messages.hpp"
 #include "sgn/host_profiler.hpp"
+#include "sgn/lan_activity.hpp"
 
 namespace sgn::retail
 {
@@ -24,7 +25,10 @@ std::intptr_t source_window_proc_44e6d0(const SourceWindowMessage &message, Sour
         // Only the source DWORD store is narrowed; native default processing
         // receives the full original WPARAM and LPARAM on x64.
         const auto source_wparam = static_cast<std::uint32_t>(message.wparam);
-        words.active_61c374 = source_wparam;
+        // NEW (LAN): while a LAN game is open the other PC waits for this one,
+        // so losing the focus does not stop the frame loop here.
+        if (!(source_wparam == 0u && sgn::lan::session_open))
+            words.active_61c374 = source_wparam;
         // NEW HOST (R35) diagnostics only (frame trace: the source pauses while inactive); no source effect.
         sgn::host_profile::add(source_wparam != 0u ? "host.window_activated" : "host.window_deactivated", 0);
         if (source_wparam != 0u && words.mode_61c364 == 1u)

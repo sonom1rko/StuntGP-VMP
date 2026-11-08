@@ -276,6 +276,7 @@ std::uint32_t draw_source_core_views_442640(SourceCoreRaceDrawContext &c)
     }
     select_viewport(s.viewport, 1);               // 442765, even after split0
     contact::player::restore_primary(s.controls); // 44276A ->402580
+    lan_keep_local_view(s);                       // NEW (LAN): this PC's player, no effect outside a LAN race
     s.selected_hud = current(s, 0x44276f);        // 44276F..442779, canonical current+210 identity
     {
         SGN_PROFILE_SCOPE("draw.pause_results_countdown_demo");

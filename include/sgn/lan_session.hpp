@@ -4,12 +4,14 @@
 // per simulation step, applied LanSession::input_delay steps later on both
 // sides. The host chooses track and cars and sends the QUICK RACE roster,
 // the random seed; both start the race from the same step counter.
-// Plain UDP on one port, discovery by broadcast. Owner thread only.
+// Plain UDP on one port, discovery by broadcast: the joining PC lists the
+// hosts that answer and the player picks one. Owner thread only.
 #include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace sgn::lan
 {
@@ -26,6 +28,16 @@ enum class Role
     none,
     host,
     client
+};
+// A host that answered the discovery, as the joining PC lists it.
+struct HostEntry
+{
+    std::uint32_t id{};   // random per hosting, to merge the answers to both discovery addresses
+    std::string name;     // the host PC's name
+    std::string address;  // dotted IPv4
+    std::array<std::uint8_t, 32> sockaddr{};
+    unsigned sockaddr_size{};
+    double last_seen{};
 };
 struct RaceSetup
 {
@@ -63,6 +75,26 @@ class Session
     }
     // Receives every waiting packet; resends what still needs an answer.
     void poll();
+
+    // Client before connecting: the hosts heard in the last few seconds,
+    // in the order they first answered.
+    const std::vector<HostEntry> &hosts() const noexcept
+    {
+        return hosts_;
+    }
+    // Client: ask that host to join; connected() once it welcomes us. A host
+    // that does not answer within a few seconds puts the client back to the list.
+    void join(std::size_t host_index);
+    bool joining() const noexcept
+    {
+        return joining_ && !connected_;
+    }
+    const std::string &peer_name() const noexcept
+    {
+        return peer_name_;
+    }
+    // This PC's name as hosts announce it.
+    static std::string machine_name();
 
     // Host: publish the launched roster; starts its lockstep as row 0.
     std::uint32_t host_publish_race(std::span<const std::uint8_t, 64> roster, std::uint32_t seed); // race id
@@ -132,7 +164,13 @@ class Session
     unsigned peer_size_{};
     bool connected_{}, cancelled_{};
     std::string local_address_;
-    double last_heard_{}, last_hello_{}, last_race_send_{};
+    double last_heard_{}, last_hello_{}, last_race_send_{}, join_started_{};
+    std::vector<HostEntry> hosts_;
+    bool joining_{};
+    std::array<std::uint8_t, 32> join_target_{};
+    unsigned join_target_size_{};
+    std::uint32_t host_id_{};
+    std::string peer_name_;
 
     std::optional<RaceSetup> pending_;     // client: received, not taken
     std::optional<RaceSetup> publishing_;  // host: sent until the client answers

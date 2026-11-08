@@ -110,7 +110,8 @@ class CoreOuterCalls final
         SGN_PROFILE_SCOPE("update.tick_442838_total");
         entered(SourceOuterBoundary::entered_iteration);
         auto &s = world();
-        if (advance_pause_gate_4423d0(session_pause_gate_view(s)) == 0)
+        // NEW (LAN): in a LAN race this PC's pause menu does not stop the race.
+        if (advance_pause_gate_4423d0(session_pause_gate_view(s)) == 0 || lan_runs_while_paused(s))
         {
             lan_apply_step(s, platform_.state().random); // NEW (LAN lockstep): no effect outside a LAN race
             {

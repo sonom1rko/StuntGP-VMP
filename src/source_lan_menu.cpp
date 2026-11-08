@@ -7,6 +7,7 @@
 #include "sgn/lan_session.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/frontend_page_words.hpp"
+#include <bit>
 #include <string>
 
 namespace sgn::retail
@@ -22,9 +23,51 @@ std::u8string_view lan_string(FrontendState &f, unsigned index)
 {
     return host_graphics_menu::lan_text(host_graphics_menu::language_for_flag(source_word(f, 0x5e37b8)), index);
 }
-void line(FrontendState &f, W y, std::span<const std::uint8_t> text, W color)
+void line(FrontendState &f, W y, std::span<const std::uint8_t> text, W color, float scale = 1.25f)
 {
-    queue_frontend_text_438990(f.source, 12, 0, 0x43a00000, y, 4, text, 0x3fa00000, color, 3, 0);
+    queue_frontend_text_438990(f.source, 12, 0, 0x43a00000, y, 4, text, std::bit_cast<W>(scale), color, 3, 0);
+}
+W at(float y)
+{
+    return std::bit_cast<W>(y);
+}
+std::u8string upper(const std::string &text)
+{
+    std::u8string out;
+    for (const char c : text)
+        out.push_back(static_cast<char8_t>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c));
+    return out;
+}
+constexpr W white = 0xffffffff, soft = 0xffc8c8ff, grey = 0xff9090a0, red = 0xffff8080;
+constexpr unsigned visible_hosts = 6;
+// The joining PC's list: one row per host that answered, the chosen one marked.
+void draw_host_list(FrontendState &f, W page, std::array<std::uint8_t, 96> &buffer)
+{
+    auto &lan = lan::session();
+    const auto &hosts = lan.hosts();
+    if (lan.joining())
+    {
+        line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 10)).finish(), white);
+        line(f, at(240), host_graphics_menu::Latin1Text(buffer).append(upper(lan.peer_name())).finish(), soft);
+        return;
+    }
+    line(f, at(120), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 5)).finish(), white);
+    if (hosts.empty())
+    {
+        line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 8)).finish(), grey, 1.0f);
+        return;
+    }
+    const auto selected = std::min<W>(page_word(f, page, 0x14), W(hosts.size() - 1u));
+    const auto first = selected >= visible_hosts ? selected - visible_hosts + 1u : 0u;
+    for (W i = first; i < hosts.size() && i < first + visible_hosts; ++i)
+    {
+        const auto &h = hosts[i];
+        const auto row = upper(h.name) + u8"   " + std::u8string(h.address.begin(), h.address.end());
+        const auto text = (i == selected ? u8"> " + row + u8" <" : row);
+        line(f, at(170.0f + 28.0f * float(i - first)), host_graphics_menu::Latin1Text(buffer).append(text).finish(),
+             i == selected ? white : grey, 1.0f);
+    }
+    line(f, at(350), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 9)).finish(), soft, 1.0f);
 }
 } // namespace
 void refresh_lan_texts(FrontendState &f)
@@ -91,17 +134,47 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
     case 3: {
         calls.background_4392b0(f, 188, 0);
         std::array<std::uint8_t, 96> buffer;
-        const auto status = lan.role() == lan::Role::host ? 4u : lan.connected() ? 6u : 5u;
-        line(f, 0x43480000, host_graphics_menu::Latin1Text(buffer).append(lan_string(f, status)).finish(), 0xffffffff);
-        if (lan.role() == lan::Role::host && !lan.local_address().empty())
+        if (lan.role() == lan::Role::host)
         {
-            const auto address = u8"IP: " + std::u8string(lan.local_address().begin(), lan.local_address().end());
-            line(f, 0x43700000, host_graphics_menu::Latin1Text(buffer).append(address).finish(), 0xffc8c8ff);
+            line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 4)).finish(), white);
+            const auto name = upper(lan::Session::machine_name()) + u8"   " +
+                              std::u8string(lan.local_address().begin(), lan.local_address().end());
+            line(f, at(240), host_graphics_menu::Latin1Text(buffer).append(name).finish(), soft);
         }
-        line(f, 0x439b0000, host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 7)).finish(), 0xffff8080);
-        (void)page;
+        else if (lan.connected())
+        {
+            line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 6)).finish(), white);
+            line(f, at(240), host_graphics_menu::Latin1Text(buffer).append(upper(lan.peer_name())).finish(), soft);
+        }
+        else
+            draw_host_list(f, page, buffer);
+        line(f, at(380), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 7)).finish(), red, 1.0f);
         break;
     }
+    case 11:
+    case 12: {
+        // NEW (LAN): choose a host in the list.
+        const auto count = W(lan.hosts().size());
+        if (lan.role() != lan::Role::client || lan.connected() || lan.joining() || count == 0)
+            break;
+        auto selected = std::min(page_word(f, page, 0x14), count - 1u);
+        if (event == 11 && selected > 0)
+            --selected;
+        else if (event == 12 && selected + 1u < count)
+            ++selected;
+        else
+            break;
+        set_page_word(f, page, 0x14, selected);
+        calls.feedback_440890(f, event);
+        break;
+    }
+    case 16:
+        if (lan.role() == lan::Role::client && !lan.connected() && !lan.joining() && !lan.hosts().empty())
+        {
+            lan.join(std::min<W>(page_word(f, page, 0x14), W(lan.hosts().size() - 1u)));
+            calls.feedback_440890(f, event);
+        }
+        break;
     case 17:
         lan.cancel();
         calls.feedback_440890(f, event);

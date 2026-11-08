@@ -5,12 +5,18 @@ namespace sgn::retail
 {
 struct RaceSessionState;
 struct VehicleRandom;
-// After the per-frame input dispatch: the local player's freshly read controls.
+// After the per-frame input dispatch: the local player's freshly read controls
+// (none while this PC shows the pause menu: the car rolls on without them).
 void lan_capture_local_controls(RaceSessionState &);
 // Before a race step: true while the other PC's controls for that step are
 // still missing (the frame then ends and the step waits for the next frame).
-// Never waits while this PC is paused, so the pause menu stays usable.
 bool lan_step_must_wait(RaceSessionState &);
+// The pause gate stopped this step only because this PC shows the pause menu:
+// in a LAN race the step runs anyway, the other player races on.
+bool lan_runs_while_paused(RaceSessionState &);
+// In the race drawing, after the split views: the controller whose view and
+// HUD this PC shows (see LanDrawGuard).
+void lan_keep_local_view(RaceSessionState &);
 // At the start of a running race step: both players' controls for this step,
 // and at the first step the agreed random seed and step counter.
 void lan_apply_step(RaceSessionState &, VehicleRandom &);
@@ -19,6 +25,9 @@ void lan_apply_step(RaceSessionState &, VehicleRandom &);
 // state (distant cars' brake signals, 413CE0) and draws random numbers. In a
 // LAN race the cars' physical state and the random stream are put back after
 // the drawing, so only the steps change them.
+// Each PC also draws only its own player's view, full screen: the race keeps
+// its two-player split (the same on both PCs) and only the drawing sees one
+// view of the local controller.
 class LanDrawGuard
 {
     RaceSessionState &state_;

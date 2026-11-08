@@ -1,4 +1,5 @@
 #include "sgn/retail_pause_lifecycle.hpp"
+#include "sgn/lan_activity.hpp"
 #include <bit>
 
 namespace sgn::retail
@@ -18,7 +19,10 @@ void enter_pause_4422c0(PauseLifecycleWorld world)
             set_overlay_transition(world.overlays[i], 2, 60, 0, 0, 0, 60, std::bit_cast<float>(0x3f75c28fu)); // 442316
     }
     hide_pause_hud_447c30(world.hud, world.vehicles, 0); // 44232B
-    reset_vehicle_audio(world.vehicle_audio);            // 442330, includes real460DD0
+    if (sgn::lan::race_running)                          // NEW (LAN): the race runs on, on both PCs
+        reset_vehicle_audio_sounds_only(world.vehicle_audio);
+    else
+        reset_vehicle_audio(world.vehicle_audio); // 442330, includes real460DD0
     audio_stop_all(world.vehicle_audio.driver);          // 442335, separate second stop
     pause_music_45fa00(world.music);                     // 44233A
 }

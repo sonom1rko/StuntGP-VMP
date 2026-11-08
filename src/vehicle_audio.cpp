@@ -324,14 +324,17 @@ void vehicle_audio_steering(VehicleAudioBindings b)
         audio_stop_handle(b.driver, f.steering_handle);
     f.previous_steering = s.steering;
 }
-void reset_vehicle_audio(VehicleAudioWorld &w)
+namespace
+{
+void reset_vehicle_audio(VehicleAudioWorld &w, bool race_state)
 {
     audio_stop_all(w.driver);
     for (auto &car : w.cars)
         if (car.race.active == 1)
         {
-            for (auto &wheel : car.physics.wheels)
-                wheel.grip_usage = 0;
+            if (race_state)
+                for (auto &wheel : car.physics.wheels)
+                    wheel.grip_usage = 0;
             auto &a = car.audio;
             a.fields_233c.fill(0);
             a.effect_hold = 0;
@@ -339,24 +342,41 @@ void reset_vehicle_audio(VehicleAudioWorld &w)
             a.effect_pending = 0;
             a.field_2358 = 0;
             a.effect_strength = 0;
-            car.contact.shock = 0;
-            car.contact.pair_shock = 0;
-            car.contact.effect_2368 = 0;
-            car.contact.shock_hold = 0;
+            if (race_state)
+            {
+                car.contact.shock = 0;
+                car.contact.pair_shock = 0;
+                car.contact.effect_2368 = 0;
+                car.contact.shock_hold = 0;
+            }
             a.impact_handle = 0;
             a.previous_wheel_touched = 0;
-            car.contact.wheel_touched = 0;
+            if (race_state)
+                car.contact.wheel_touched = 0;
             a.grip_handle = 0;
             a.scrape_handle = 0;
             a.rolling_handle = 0;
             a.boost_handle = 0;
             a.idle_handle = 0;
             a.rev_handle = 0;
-            car.physics.launch_event = 0;
-            car.physics.launch_event_strength = 0;
+            if (race_state)
+            {
+                car.physics.launch_event = 0;
+                car.physics.launch_event_strength = 0;
+            }
             a.motion_handle = 0;
-            car.physics.gear_changed = 0;
+            if (race_state)
+                car.physics.gear_changed = 0;
         }
+}
+} // namespace
+void reset_vehicle_audio(VehicleAudioWorld &w)
+{
+    reset_vehicle_audio(w, true);
+}
+void reset_vehicle_audio_sounds_only(VehicleAudioWorld &w)
+{
+    reset_vehicle_audio(w, false);
 }
 void update_vehicle_audio(VehicleAudioWorld &w, unsigned current)
 {

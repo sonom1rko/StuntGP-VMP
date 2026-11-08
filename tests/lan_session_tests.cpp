@@ -44,7 +44,24 @@ try
     host.start_host();
     client.start_client();
     check(host.role() == Role::host && client.role() == Role::client, "roles");
-    check(pump(host, client, [&] { return host.connected() && client.connected(); }), "discovery on this machine");
+    // The joining PC lists the host (once, although it answers on two addresses)
+    // and connects only when the player picks it.
+    check(pump(host, client, [&] { return !client.hosts().empty(); }), "discovery on this machine");
+    check(pump(host, client, [&] { return false; }, 1200) == false && client.hosts().size() == 1, "host listed once");
+    check(client.hosts()[0].name == Session::machine_name() && !client.hosts()[0].address.empty(), "host name and address");
+    check(!host.connected() && !client.connected() && !client.joining(), "nothing joined before the choice");
+    client.join(0);
+    check(client.joining(), "joining");
+    check(pump(host, client, [&] { return host.connected() && client.connected(); }), "joined the chosen host");
+    check(host.peer_name() == Session::machine_name() && client.peer_name() == Session::machine_name(), "peer names");
+    check(!client.joining(), "joined");
+    // A connected host no longer answers the discovery.
+    {
+        Session other;
+        other.start_client();
+        check(!pump(host, other, [&] { return !other.hosts().empty(); }, 1200), "busy host not listed");
+        other.stop();
+    }
 
     std::array<std::uint8_t, 64> roster{};
     for (unsigned i = 0; i < roster.size(); ++i)

@@ -50,5 +50,8 @@ void vehicle_audio_motion(VehicleAudioBindings);                          // 41B
 void vehicle_audio_engine(VehicleAudioBindings);                          // 41BA40
 void vehicle_audio_steering(VehicleAudioBindings);                        // 41BC80
 void reset_vehicle_audio(VehicleAudioWorld &);                            // 41BDD0, clears exact233C..23A0
+// NEW (LAN): 41BDD0 without its stores into the cars' race state (wheel grip,
+// launch and gear events, contact shocks), for a pause on one PC of a LAN race.
+void reset_vehicle_audio_sounds_only(VehicleAudioWorld &);
 void update_vehicle_audio(VehicleAudioWorld &, unsigned current_vehicle); // 41BEA0, full caller
 } // namespace sgn::retail

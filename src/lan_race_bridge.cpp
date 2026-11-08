@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <type_traits>
 
 namespace sgn::retail
@@ -140,7 +141,10 @@ void lan_capture_local_controls(RaceSessionState &s)
     auto &lan = lan::session();
     if (!lan.race_active())
         return;
-    lan.set_latest_local(pack(s, lan.vehicle(lan.local_row())));
+    auto controls = pack(s, lan.vehicle(lan.local_row()));
+    if (session_pause_gate_view(s).frame_pause == 1u)
+        std::fill_n(controls.bytes.begin(), sizeof(VehicleInput), std::uint8_t{0}); // menu keys do not drive
+    lan.set_latest_local(controls);
 }
 bool lan_step_must_wait(RaceSessionState &s)
 {
@@ -148,10 +152,35 @@ bool lan_step_must_wait(RaceSessionState &s)
     if (!lan.race_active())
         return false;
     lan.poll();
-    const auto gate = session_pause_gate_view(s);
-    if (gate.frame_pause == 1u || gate.other_gate == 1u)
-        return false; // paused here: the step only runs the pause gate
+    if (session_pause_gate_view(s).other_gate == 1u)
+        return false; // the step only runs the pause gate
     return !lan.ready();
+}
+bool lan_runs_while_paused(RaceSessionState &s)
+{
+    const auto gate = session_pause_gate_view(s);
+    return lan::session().race_active() && gate.frame_pause == 1u && gate.other_gate != 1u;
+}
+namespace
+{
+std::optional<unsigned> local_controller(const RaceSessionState &s)
+{
+    auto &lan = lan::session();
+    if (!lan.race_active())
+        return std::nullopt;
+    const auto vehicle = lan.vehicle(lan.local_row());
+    for (unsigned i = 0; i < s.controls.controllers.size(); ++i)
+        if (s.controls.controllers[i].active == 1 && s.controls.controllers[i].vehicle == vehicle)
+            return i;
+    return std::nullopt;
+}
+} // namespace
+void lan_keep_local_view(RaceSessionState &s)
+{
+    if (s.split_setting != 0)
+        return; // not the single LAN view
+    if (const auto i = local_controller(s))
+        s.controls.current = *i;
 }
 void lan_apply_step(RaceSessionState &s, VehicleRandom &random)
 {
@@ -184,7 +213,7 @@ struct LanDrawGuard::Saved
 #define SGN_LAN_FIELD(name) decltype(VehicleStorage::name) name;
     SGN_LAN_GUARDED(SGN_LAN_FIELD)
 #undef SGN_LAN_FIELD
-    std::uint32_t random{};
+    std::uint32_t random{}, split{}, current{};
 };
 LanDrawGuard::LanDrawGuard(RaceSessionState &s, VehicleRandom &random) : state_(s), random_(random)
 {
@@ -195,6 +224,13 @@ LanDrawGuard::LanDrawGuard(RaceSessionState &s, VehicleRandom &random) : state_(
     SGN_LAN_GUARDED(SGN_LAN_SAVE)
 #undef SGN_LAN_SAVE
     saved_->random = random.state;
+    saved_->split = s.split_setting;
+    saved_->current = s.controls.current;
+    if (const auto i = local_controller(s))
+    {
+        s.split_setting = 0; // one full-screen view (442640 split 0 keeps the current controller)
+        s.controls.current = *i;
+    }
 }
 LanDrawGuard::~LanDrawGuard()
 {
@@ -204,6 +240,8 @@ LanDrawGuard::~LanDrawGuard()
     SGN_LAN_GUARDED(SGN_LAN_RESTORE)
 #undef SGN_LAN_RESTORE
     random_.state = saved_->random;
+    state_.split_setting = saved_->split;
+    state_.controls.current = saved_->current;
     delete saved_;
 }
 #undef SGN_LAN_GUARDED
