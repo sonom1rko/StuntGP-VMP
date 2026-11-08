@@ -1,8 +1,11 @@
-#if defined(__APPLE__)
-#include <array>
-#include <TargetConditionals.h>
-#endif
 #include "sgn/platform/sdl3_input.hpp"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include "sgn/platform/ios_touch_controls.hpp"
+#endif
+#endif
+#include <array>
 #include "sgn/platform/sdl3_runtime.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -233,9 +236,13 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
     (void)watching;
     static std::array<bool, SDL_SCANCODE_COUNT> merged{};
     auto &presses = key_presses();
+    ios::update_touch_controls_visibility();
     for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
     {
-        const bool held = keys && int(i) < count && keys[i];
+        // The touch controls hold keys too (ios_touch_controls.hpp); their taps queue like key presses.
+        const auto key = SDL_Scancode(i);
+        presses.pending[i] = std::uint8_t(std::min(8u, presses.pending[i] + ios::take_touch_presses(key)));
+        const bool held = (keys && int(i) < count && keys[i]) || ios::touch_key_held(key);
         bool down = held;
         if (presses.gap[i] != 0)
             --presses.gap[i]; // released frames after a shown press
@@ -375,9 +382,36 @@ SdlMenuDirectInputStartup::SdlMenuDirectInputStartup()
             continue; // a device that cannot be opened is not registered (CreateDevice failure)
         }
         registry_.devices[registry_.device_count] = devices_[registry_.device_count].get();
+        ids_[registry_.device_count] = std::uint32_t(ids[i]);
         ++registry_.device_count;
     }
     SDL_free(ids);
+}
+unsigned SdlMenuDirectInputStartup::add_new_joysticks()
+{
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    unsigned added = 0;
+    for (int i = 0; ids && i < count && registry_.device_count < devices_.size(); ++i)
+    {
+        const auto id = std::uint32_t(ids[i]);
+        if (std::find(ids_.begin(), ids_.begin() + registry_.device_count, id) != ids_.begin() + registry_.device_count)
+            continue;
+        try
+        {
+            devices_[registry_.device_count] = std::make_unique<SdlMenuDirectInputDevice>(id);
+        }
+        catch (const SdlError &)
+        {
+            continue;
+        }
+        registry_.devices[registry_.device_count] = devices_[registry_.device_count].get();
+        ids_[registry_.device_count] = id;
+        ++registry_.device_count;
+        ++added;
+    }
+    SDL_free(ids);
+    return added;
 }
 SdlMenuDirectInputStartup::~SdlMenuDirectInputStartup() = default;
 } // namespace sgn::platform

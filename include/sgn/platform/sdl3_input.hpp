@@ -108,8 +108,12 @@ class SdlMenuDirectInputStartup final
     {
         return registry_;
     }
+    // NEW, iOS port: opens and registers the joysticks attached since (the GameController
+    // framework connects them a moment after launch); returns how many were added.
+    unsigned add_new_joysticks();
 
   private:
+    std::array<std::uint32_t, 10> ids_{};
     std::array<std::unique_ptr<SdlMenuDirectInputDevice>, 10> devices_;
     retail::MenuDirectInputRegistry registry_{};
 };

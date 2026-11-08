@@ -1,4 +1,9 @@
 include_guard(GLOBAL)
+# NEW, iOS port: this file also builds the iOS app (CMAKE_SYSTEM_NAME iOS).
+set(SGN_IOS OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(SGN_IOS ON)
+endif()
 # Fase 3 (porting macOS/Linux): lo strato piattaforma su SDL3, solo fuori da Windows.
 # La build Windows non include questo file: Win32, XAudio2 e DirectInput restano come sono.
 # macOS: brew install sdl3. Linux: l'immagine tools/porting/linux-baseline.Dockerfile compila
@@ -101,6 +106,13 @@ endif()
 add_library(sgn_platform_sdl3_input STATIC src/platform/sdl3_input.cpp src/menu_keyboard_acquisition.cpp
   src/menu_directinput_acquisition.cpp src/menu_input_producer.cpp)
 target_link_libraries(sgn_platform_sdl3_input PUBLIC sgn_platform_sdl3)
+if(SGN_IOS)
+  # NEW, iOS port: the on-screen touch controls (UIKit), read with the keyboard.
+  target_sources(sgn_platform_sdl3_input PRIVATE src/platform/ios_touch_controls.mm)
+  set_source_files_properties(src/platform/ios_touch_controls.mm PROPERTIES LANGUAGE CXX
+    COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+  target_link_libraries(sgn_platform_sdl3_input PUBLIC "-framework UIKit" "-framework QuartzCore")
+endif()
 if(BUILD_TESTING)
   add_executable(platform_sdl3_input_tests tests/platform_sdl3_input_tests.cpp)
   target_link_libraries(platform_sdl3_input_tests PRIVATE sgn_platform_sdl3_input)
@@ -118,9 +130,7 @@ if(BUILD_TESTING)
 endif()
 # NEW, iOS port: Metal only (no Vulkan SDK on iOS). The shaders are the ones a macOS build generated
 # (SGN_HOST_SHADER_DIR = <macOS build>/shaders): their tools run on the Mac, not on the iPhone.
-set(SGN_IOS OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  set(SGN_IOS ON)
+if(SGN_IOS)
   set(SGN_HOST_SHADER_DIR "" CACHE PATH "shaders/ of a macOS build of this tree (iOS cross build)")
   if(NOT EXISTS "${SGN_HOST_SHADER_DIR}/sgn_polygon_vs_msl.h")
     message(FATAL_ERROR "iOS: set SGN_HOST_SHADER_DIR to the shaders folder of a macOS build (see tools/porting/build_ios.sh).")

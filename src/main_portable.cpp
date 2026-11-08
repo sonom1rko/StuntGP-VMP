@@ -27,6 +27,7 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include <SDL3/SDL_main.h> // NEW, iOS port: main runs inside UIKit's application (SDL_RunApp)
+#include "sgn/platform/ios_touch_controls.hpp"
 #endif
 #endif
 #include <bit>
@@ -597,6 +598,7 @@ int main(int argc, char **argv)
             focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
             focus.window.windowID = SDL_GetWindowID(window.native());
             SDL_PushEvent(&focus);
+            platform::ios::install_touch_controls(window.native()); // NEW, iOS port: on-screen controls
         }
 #endif
         app.binding.emplace(App::MenuWindowBinding{app.source_application_core->window_words(),
