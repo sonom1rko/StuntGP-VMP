@@ -19,8 +19,8 @@ bool preset_writes(std::uint32_t split, std::uint32_t preset)
 } // namespace
 void validate_race_initialization_bindings(const RaceInitializationWorld &world)
 {
-    if (world.reset.current >= 6 || world.load_selection.template_vehicle >= 6 || world.hud.controls.current >= 4 ||
-        world.hud.selected_hud >= 4)
+    if (world.reset.current >= 6 || world.load_selection.template_vehicle >= 6 || world.hud.controls.current >= contact::player::controller_capacity ||
+        world.hud.selected_hud >= contact::player::controller_capacity)
         throw FormatError("race initialization cursor outside native storage");
     if (&world.hud.controls != &world.reset.controls || &world.audio.audio.controls != &world.reset.controls ||
         &world.audio.audio.level != &world.audio.level || &world.audio.assets != &world.assets)

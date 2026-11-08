@@ -32,9 +32,9 @@ void update_overlay_transition(ControllerOverlayTransition &state)
     if (as_signed(state.flags) > 0 && as_signed(state.age) >= as_signed(state.flags))
         state.active = 0;
 }
-void update_controller_overlays(contact::player::Controls &controls, std::span<ControllerOverlayTransition, 4> overlays)
+void update_controller_overlays(contact::player::Controls &controls, std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays)
 {
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < controls.count; ++i)
     {
         controls.current = i;
         if (controls.controllers[i].active == 1)
@@ -90,7 +90,7 @@ void age_controller_notices(contact::player::Controls &controls) noexcept
 void update_race_hud(RaceHudView view, std::span<const VehicleState, 6> physics,
                      std::span<const VehicleRaceState, 6> race)
 {
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < view.controls.count; ++i)
     {
         auto &controller = view.controls.controllers[i];
         if (controller.active != 1)

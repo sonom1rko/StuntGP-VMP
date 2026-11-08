@@ -149,7 +149,7 @@ void sample_source_camera_path_428520(const SourceCameraSplineRef &spline, float
     out.z = stored_z; // 42860C/0F/12; W untouched
 }
 void follow_source_camera_path_402b90(contact::player::Controls &controls,
-                                      std::array<CameraPresentationState, 4> &presentation, CameraSessionState &session,
+                                      std::array<CameraPresentationState, contact::player::controller_capacity> &presentation, CameraSessionState &session,
                                       std::span<const std::uint8_t, 256> keyboard)
 {
     (void)current(controls, 0x402b96);

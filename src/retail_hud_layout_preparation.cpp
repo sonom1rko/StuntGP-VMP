@@ -62,7 +62,7 @@ double scaled_offset(std::uint32_t raw, double factor)
 }
 RaceHudLayout &selected(RaceHudView view)
 {
-    if (view.selected_hud >= 4)
+    if (view.selected_hud >= contact::player::controller_capacity)
         throw FormatError("HUD layout preparation selected identity outside four owners");
     return view.layouts[view.selected_hud];
 }
@@ -98,7 +98,7 @@ void prepare_hud_layout_447d80(RaceHudView view)
 void apply_hud_displacement_44ac90(RaceHudView view, std::span<const VehicleState, 6> vehicles)
 {
     // New host identity guards precede every recovered store.
-    if (view.controls.current >= 4)
+    if (view.controls.current >= contact::player::controller_capacity)
         throw FormatError("HUD displacement current controller outside four owners");
     const auto target = view.controls.controllers[view.controls.current].vehicle;
     if (target >= vehicles.size())

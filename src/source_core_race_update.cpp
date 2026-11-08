@@ -95,7 +95,16 @@ class CoreOuterCalls final
     // NEW (LAN lockstep): the other PC's controls for the next step are missing.
     bool lan_wait_442838()
     {
-        return lan_step_must_wait(world());
+        if (!lan_step_must_wait(world()))
+            return false;
+        // The wait is not made up later: this PC's steps move later, so the
+        // PCs settle where the controls arrive in time and nobody waits.
+        clock().scheduled = clock().observed;
+        return true;
+    }
+    bool lan_catch_up_442838()
+    {
+        return lan_step_catches_up(world());
     }
     void clock_442490()
     {

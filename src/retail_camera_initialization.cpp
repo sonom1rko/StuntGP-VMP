@@ -131,7 +131,7 @@ void camera_initialize_controllers(CameraInitializationBindings b, const SplineS
     camera_initialize_values(primary.camera, life, b.shared_model_identity);
     b.session.path_speed = 0;
     b.session.path_parameter = 0;
-    for (unsigned i = 1; i < 4; ++i)
+    for (unsigned i = 1; i < b.controls.count; ++i)
     {
         b.controls.current = i;
         b.controls.controllers[i] = primary;
@@ -174,18 +174,18 @@ void camera_initialize_level(CameraInitializationBindings b, const CameraLevelRe
 }
 void camera_begin_outer_frame(contact::player::Controls &controls)
 {
-    require(controls.current < 4, "current camera controller outside range");
+    require(controls.current < contact::player::controller_capacity, "current camera controller outside range");
     camera_clear_acceleration(controls.controllers[controls.current].camera);
 }
 namespace
 {
-void prepare_view_impl(contact::player::Controls &controls, std::array<CameraLifecycle, 4> &lives,
-                       std::array<CameraPresentationState, 4> &presentations, CameraSessionState &session,
+void prepare_view_impl(contact::player::Controls &controls, std::array<CameraLifecycle, contact::player::controller_capacity> &lives,
+                       std::array<CameraPresentationState, contact::player::controller_capacity> &presentations, CameraSessionState &session,
                        const SplineSet *splines, CameraPathInput input, CameraModeReset reset,
                        CameraMatrix &shared_model_identity, ViewMatrixArena *arena,
                        CameraProjectionPublication *publication, const std::uint32_t *source_spline_count = nullptr)
 {
-    require(controls.current < 4, "current camera controller outside range");
+    require(controls.current < contact::player::controller_capacity, "current camera controller outside range");
     auto &s = controls.controllers[controls.current].camera;
     auto &p = presentations[controls.current];
     (void)lives; // distinct source clip fields are preserved; this stage writes planes only.
@@ -255,15 +255,15 @@ void prepare_view_impl(contact::player::Controls &controls, std::array<CameraLif
 // clang-format off: keep the original closing comment text (FixNamespaceComments would replace it)
 } //anonymous implementation namespace
 // clang-format on
-void camera_prepare_view(contact::player::Controls &controls, std::array<CameraLifecycle, 4> &lives,
-                         std::array<CameraPresentationState, 4> &presentations, CameraSessionState &session,
+void camera_prepare_view(contact::player::Controls &controls, std::array<CameraLifecycle, contact::player::controller_capacity> &lives,
+                         std::array<CameraPresentationState, contact::player::controller_capacity> &presentations, CameraSessionState &session,
                          const SplineSet &splines, CameraPathInput input, CameraModeReset reset, CameraMatrix &identity,
                          ViewMatrixArena *arena)
 {
     prepare_view_impl(controls, lives, presentations, session, &splines, input, reset, identity, arena, nullptr);
 }
-void camera_prepare_view_non_path(contact::player::Controls &controls, std::array<CameraLifecycle, 4> &lives,
-                                  std::array<CameraPresentationState, 4> &presentations, CameraSessionState &session,
+void camera_prepare_view_non_path(contact::player::Controls &controls, std::array<CameraLifecycle, contact::player::controller_capacity> &lives,
+                                  std::array<CameraPresentationState, contact::player::controller_capacity> &presentations, CameraSessionState &session,
                                   CameraMatrix &identity, ViewMatrixArena &arena,
                                   CameraProjectionPublication publication)
 {
@@ -272,8 +272,8 @@ void camera_prepare_view_non_path(contact::player::Controls &controls, std::arra
     prepare_view_impl(controls, lives, presentations, session, nullptr, {}, {}, identity, &arena, &publication);
 }
 
-void camera_prepare_view_source_zero_splines(contact::player::Controls &controls, std::array<CameraLifecycle, 4> &lives,
-                                             std::array<CameraPresentationState, 4> &presentations,
+void camera_prepare_view_source_zero_splines(contact::player::Controls &controls, std::array<CameraLifecycle, contact::player::controller_capacity> &lives,
+                                             std::array<CameraPresentationState, contact::player::controller_capacity> &presentations,
                                              CameraSessionState &session, CameraMatrix &identity,
                                              ViewMatrixArena &arena, CameraProjectionPublication publication,
                                              const std::uint32_t &count, CameraModeReset reset)

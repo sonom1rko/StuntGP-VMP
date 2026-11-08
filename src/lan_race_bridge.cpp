@@ -6,6 +6,7 @@
 #include "sgn/race_session_pause.hpp"
 #include "sgn/race_session_scene.hpp"
 #include "sgn/retail_scene_transition.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -100,7 +101,10 @@ void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t ran
     }();
     if (!out)
         return;
-    std::fprintf(out, "%u r=%08x sim=%u", tick, random, s.simulation_tick);
+    using clock = std::chrono::steady_clock;
+    static const auto start = clock::now();
+    std::fprintf(out, "%u ms=%.1f r=%08x sim=%u", tick,
+                 std::chrono::duration<double, std::milli>(clock::now() - start).count(), random, s.simulation_tick);
     const auto hash = [&](const char *name, const auto &value) {
         if constexpr (std::is_trivially_copyable_v<std::decay_t<decltype(value)>>)
         {
@@ -142,6 +146,35 @@ void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t ran
     hash("startup", s.vehicles.startup);
     hash("presentation", s.vehicles.presentation);
     hash("wheels", s.vehicles.wheels);
+    // The skid marks' ground geometry alone (x, y, z of every segment; the W
+    // lanes are the original's opaque payload) and their pool position.
+    {
+        std::uint64_t h = 1469598103934665603ull;
+        const auto mix = [&](const void *p, std::size_t n) {
+            const auto *b = static_cast<const unsigned char *>(p);
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                h ^= b[i];
+                h *= 1099511628211ull;
+            }
+        };
+        for (const auto &car : s.vehicles.skid_rings)
+            for (const auto &ring : car.items)
+                for (const auto &segment : ring.segments)
+                    for (const auto *v : {&segment.start, &segment.end, &segment.step})
+                    {
+                        mix(&v->x, 4);
+                        mix(&v->y, 4);
+                        mix(&v->z, 4);
+                    }
+        std::fprintf(out, " skid_xyz=%08x", unsigned(h));
+        h = 1469598103934665603ull;
+        for (const auto &car : s.vehicles.skid_rings)
+            for (const auto &ring : car.items)
+                for (const auto &segment : ring.segments)
+                    mix(&segment.first_vertex, 4);
+        std::fprintf(out, " skid_vertex=%08x", unsigned(h));
+    }
     std::fprintf(out, "\n");
     std::fflush(out);
 }
@@ -184,6 +217,14 @@ bool lan_step_must_wait(RaceSessionState &s)
     if (session_pause_gate_view(s).other_gate == 1u)
         return false; // the step only runs the pause gate
     return !lan.ready();
+}
+bool lan_step_catches_up(RaceSessionState &s)
+{
+    auto &lan = lan::session();
+    if (!lan.race_active() || !lan.behind() || session_pause_gate_view(s).other_gate == 1u)
+        return false;
+    lan.poll();
+    return lan.ready();
 }
 bool lan_runs_while_paused(RaceSessionState &s)
 {

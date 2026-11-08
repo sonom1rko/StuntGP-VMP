@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_pause_hud.hpp"
 #include "sgn/retail_pause_music.hpp"
 #include "sgn/vehicle_audio.hpp"
@@ -21,7 +22,7 @@ struct PauseLifecycleWorld
     std::uint32_t &second_pause;                // 612958
     PausePhysicalInputIdentity &physical_input; // 61B744, caller-owned
     RaceHudView hud;
-    std::span<ControllerOverlayTransition, 4> overlays;
+    std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
     std::span<const VehicleState, 6> vehicles;
     VehicleAudioWorld &vehicle_audio;
     LevelAudioState &level_audio;
@@ -35,7 +36,7 @@ struct PauseResumeWorld
     std::uint32_t &second_pause;
     PausePhysicalInputIdentity &physical_input;
     RaceHudView hud;
-    std::span<ControllerOverlayTransition, 4> overlays;
+    std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
     std::span<const VehicleState, 6> vehicles;
     LevelAudioState &level_audio;
     PauseMusicWorld music;

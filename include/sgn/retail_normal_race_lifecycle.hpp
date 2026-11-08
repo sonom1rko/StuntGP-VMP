@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_race_start.hpp"
 #include "sgn/vehicle_prestart_progression.hpp"
 #include "sgn/vehicle_race_startup_state.hpp"
@@ -103,7 +104,7 @@ struct NormalRaceLifecycleWorld
     std::uint32_t &selected_hud;
     std::uint32_t game_type{}, camera_mode{}, hud_block{};
     RaceHudView hud;
-    std::span<ControllerOverlayTransition, 4> overlays;
+    std::span<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
     std::span<LevelCarSlot, 6> cars;
     const VehicleRaceFinishState &finish;
     NormalRaceFinishState &presentation_state;

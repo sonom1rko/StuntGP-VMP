@@ -78,8 +78,8 @@ int main(int argc,char** argv) try {
         std::array<Bytes,4> c,expected_c;std::array<Bytes,6> v,expected_v;
         for(auto* group:{&c,&expected_c})for(auto& b:*group){b.resize(cs);read(in,b.data(),b.size());}
         for(auto* group:{&v,&expected_v})for(auto& b:*group){b.resize(vehicle_size);read(in,b.data(),b.size());}
-        contact::player::Controls controls;controls.current=globals[0];std::array<CameraLifecycle,4> lives;
-        std::array<CameraPresentationState,4> presentations;std::array<CameraVehicle,6> vehicles;Reset reset;
+        contact::player::Controls controls;controls.current=globals[0];std::array<CameraLifecycle,sgn::retail::contact::player::controller_capacity> lives;
+        std::array<CameraPresentationState,sgn::retail::contact::player::controller_capacity> presentations;std::array<CameraVehicle,6> vehicles;Reset reset;
         for(unsigned i=0;i<4;++i)state(c[i],controls.controllers[i],lives[i],presentations[i],full.find(1),true);
         for(unsigned i=0;i<6;++i) {
             Bytes dummy(camera_size);CameraState ignored;transfer(dummy,v[i],ignored,vehicles[i],true);

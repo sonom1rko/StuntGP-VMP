@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds dist/StuntGP.app: the game, its libraries, its data and its icon in one app, for this Mac.
 # The app holds the retail data, so it stays private: it is not for publishing or sharing.
-# Usage: tools/porting/make_macos_app.sh [icon.png]   (1024 x 1024; default: tools/porting/macos_icon.swift)
+# Usage: tools/porting/make_macos_app.sh [icon.png]   (1024 x 1024; default: StuntLogoIconComposer.icon, made with
+# Icon Composer and compiled by Xcode's actool, or without it tools/porting/macos_icon.swift)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 build=build-release-appleclang-arm64
@@ -50,19 +51,27 @@ rsync -a --exclude .DS_Store data "$app/Contents/Resources/"
 # Icon: every size macOS asks for, in one .icns.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if [ -z "$icon_source" ]; then
+icon_name=StuntGP
+if [ -z "$icon_source" ] && [ -d StuntLogoIconComposer.icon ]; then
+  # Icon Composer file: Assets.car (the macOS 26 icon) and an .icns for older systems.
+  icon_name=StuntLogoIconComposer
+  xcrun actool StuntLogoIconComposer.icon --compile "$app/Contents/Resources" --app-icon StuntLogoIconComposer \
+    --platform macosx --minimum-deployment-target 13.0 --output-partial-info-plist "$work/icon.plist" >/dev/null
+elif [ -z "$icon_source" ]; then
   icon_source="$work/icon.png"
   swift tools/porting/macos_icon.swift "$icon_source"
 fi
-mkdir "$work/StuntGP.iconset"
-for size in 16 32 128 256 512; do
-  sips -z $size $size "$icon_source" --out "$work/StuntGP.iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z $double $double "$icon_source" --out "$work/StuntGP.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$work/StuntGP.iconset" -o "$app/Contents/Resources/StuntGP.icns"
+if [ $icon_name = StuntGP ]; then
+  mkdir "$work/StuntGP.iconset"
+  for size in 16 32 128 256 512; do
+    sips -z $size $size "$icon_source" --out "$work/StuntGP.iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z $double $double "$icon_source" --out "$work/StuntGP.iconset/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$work/StuntGP.iconset" -o "$app/Contents/Resources/StuntGP.icns"
+fi
 
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -71,7 +80,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key><string>Stunt GP</string>
     <key>CFBundleIdentifier</key><string>io.github.mirukodesu.stuntgp</string>
     <key>CFBundleExecutable</key><string>StuntGP</string>
-    <key>CFBundleIconFile</key><string>StuntGP</string>
+    <key>CFBundleIconFile</key><string>$icon_name</string>
+    <key>CFBundleIconName</key><string>$icon_name</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>

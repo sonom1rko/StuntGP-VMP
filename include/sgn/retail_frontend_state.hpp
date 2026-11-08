@@ -534,13 +534,19 @@ struct FrontendSourceStorage
     // NEW (LAN menu): the multiplayer page rows with the LAN rows, at a host address.
     static constexpr std::uint32_t host_multi_rows_base = 0x7e240000u;
     std::array<std::uint32_t, 48> host_multi_rows{};
+    // NEW (LAN, six players): players 5 and 6's {score, grid} pairs (words 0..3,
+    // after 5FCFF0..5FD00F) and standings rows 5 and 6 {player, score, grid}
+    // (words 4..9, after 5FD010..5FD03F) and their cars (words 10..11, after
+    // 5E3954..5E3963), at a host address.
+    static constexpr std::uint32_t host_extra_scores_base = 0x7e260000u;
+    std::array<std::uint32_t, 12> host_extra_scores{};
     // NEW (LAN menu): the LAN page's MenuText descriptor (words 0..10) and rows (from word 16).
     static constexpr std::uint32_t host_lan_rows_base = 0x7e250000u;
     std::array<std::uint32_t, 96> host_lan_rows{};
     // NEW (player names, requested): the arcade initials (page 9) of the
     // players of the current multiplayer game, by player number; empty keeps
     // the original "PLAYER N". Not a source address.
-    std::array<std::array<char, 16>, 4> multiplayer_names{};
+    std::array<std::array<char, 16>, 6> multiplayer_names{};
     bool multiplayer_names_asked{}; // this local game already asked every player
     SceneLifecycleState scene;
     std::uint32_t race_return_selector{};                               // 5DF528
@@ -709,6 +715,10 @@ struct FrontendSourceStorage
     // pages fill every word they publish before 43C860 reads it.
     static constexpr std::uint32_t host_menu_base_r23 = 0x7e230000u;
     std::array<std::uint32_t, 192> host_menu_r23{};
+    // NEW: the CONTROLS page's descriptors, rows and page name (host_controls_page.cpp),
+    // at host addresses 7E250000.., the same way as the GRAPHICS words above.
+    static constexpr std::uint32_t host_controls_base = 0x7e250000u;
+    std::array<std::uint32_t, 192> host_controls_menu{};
     PersistenceView persistence_view() noexcept;
     // Catalog5E37B8 remains inside cold_suffix. These views never allocate or
     // copy a bank; the actual input bytes remain with the resource owner.

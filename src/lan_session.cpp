@@ -2,6 +2,7 @@
 #include "sgn/lan_session.hpp"
 #include "sgn/lan_activity.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -21,31 +22,52 @@ using socklen_t = int;
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <vector>
+#endif
+#endif
 
 namespace sgn::lan
 {
 namespace
 {
 constexpr std::uint8_t magic[4]{'S', 'G', 'N', 'L'};
-constexpr std::uint8_t version = 4;
+// 5: six players, liveries from the agreed seed, skid trace (older builds race differently).
+// 6: the host decides every row's controls and sends each joined PC its own row too.
+// 7: own controls applied at once, away notice, controls four steps ahead.
+constexpr std::uint8_t version = 7;
 enum : std::uint8_t
 {
     hello = 1,    // client -> host: name (32), ready (1)
     lobby = 2,    // host -> client: kind, open, your index, count, count x (name 32, ready, present)
     race = 3,     // host -> client: id, seed, kind, players, row, roster (0xD0)
-    inputs = 4,   // both: race id, ended rows, hash tick, hash, count, count x (row, tick, controls 32)
+    inputs = 4,   // both: race id, ended rows, hash tick, hash, next step, own controls from, count,
+                  // count x (row, tick, controls 32)
     race_end = 5, // both: race id
     bye = 6,
     discover = 7, // client broadcast: who hosts?
     offer = 8,    // host -> client: id (4), name (32), players (1)
-    kicked_packet = 9 // host -> client: removed from the lobby
+    kicked_packet = 9, // host -> client: removed from the lobby
+    away_notice = 10   // client -> host: race id, its controls sent up to (tick+1); it stops running
 };
-constexpr std::size_t name_bytes = 32, entry_bytes = 1 + 4 + 32, inputs_header = 6 + 4 + 1 + 4 + 8 + 1;
+constexpr std::size_t name_bytes = 32, entry_bytes = 1 + 4 + 32, inputs_header = 6 + 4 + 1 + 4 + 8 + 4 + 4 + 1;
 constexpr double host_forget_seconds = 3.0, join_give_up_seconds = 5.0;
-// Loading a race blocks the frame loop for several seconds on any PC; once
-// the race runs, a silent PC has gone.
-constexpr double menu_silence_seconds = 30.0, race_silence_seconds = 8.0;
-constexpr std::uint32_t client_redundancy = 16, relay_redundancy = 8;
+// Loading a race blocks the frame loop for several seconds on any PC. Once
+// the race runs, a silent host has gone; a silent joined PC is away (the race
+// goes on without it) and keeps its seat for a minute, in case it comes back.
+constexpr double menu_silence_seconds = 30.0, host_silence_seconds = 8.0, peer_silence_seconds = 60.0;
+// A joined PC this long silent, or this many steps behind, races on without its controls.
+constexpr double away_seconds = 0.5;
+constexpr std::uint32_t away_steps = 60;
+// The frame loop did not run this long: this PC was suspended (an iPhone app
+// in the background) or loading, not the others silent.
+constexpr double suspended_seconds = 1.0;
+constexpr std::uint32_t client_redundancy = 16;
+constexpr unsigned relay_packets = 4; // datagrams per send, for a joined PC catching up
 
 void put32(std::uint8_t *p, std::uint32_t v)
 {
@@ -96,6 +118,32 @@ sockaddr_in address(std::uint32_t host_order_ip, std::uint16_t port_number)
 }
 // The address other PCs reach us on: the source address of a route out
 // (connect on UDP sends nothing). Empty without a network.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// NEW, iOS port: iOS lets an app send broadcasts only with an entitlement Apple grants on request, so
+// the joining iPhone asks every address of its local networks (up to /22) one by one.
+std::vector<std::uint32_t> subnet_hosts()
+{
+    std::vector<std::uint32_t> hosts;
+    ifaddrs *list = nullptr;
+    if (getifaddrs(&list) != 0)
+        return hosts;
+    for (auto *i = list; i; i = i->ifa_next)
+    {
+        if (!i->ifa_addr || !i->ifa_netmask || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP) ||
+            (i->ifa_flags & IFF_LOOPBACK))
+            continue;
+        const auto ip = ntohl(reinterpret_cast<const sockaddr_in *>(i->ifa_addr)->sin_addr.s_addr);
+        const auto mask = ntohl(reinterpret_cast<const sockaddr_in *>(i->ifa_netmask)->sin_addr.s_addr);
+        if (mask < 0xfffffc00u || mask == 0xffffffffu)
+            continue; // larger than /22 (too many to ask) or a single address
+        for (std::uint32_t host = (ip & mask) + 1; host < (ip | ~mask); ++host)
+            if (host != ip && std::find(hosts.begin(), hosts.end(), host) == hosts.end())
+                hosts.push_back(host);
+    }
+    freeifaddrs(list);
+    return hosts;
+}
+#endif
 std::string primary_address()
 {
     const auto s = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -206,6 +254,9 @@ void Session::open(std::uint16_t bind_port)
         return;
     }
     socket_ = static_cast<std::intptr_t>(s);
+    socklen_t size = sizeof local;
+    if (::getsockname(s, reinterpret_cast<sockaddr *>(&local), &size) == 0)
+        bound_port_ = ntohs(local.sin_port); // the host knows this PC by its address and port
 }
 void Session::start_host()
 {
@@ -409,9 +460,13 @@ void Session::send_host(const std::uint8_t *data, std::size_t size)
 {
     send_to(data, size, host_address_.data(), host_address_size_);
 }
-double Session::silence_limit() const noexcept
+double Session::silence_limit(bool peer_running) const noexcept
 {
-    return race_active_ && tick_ > 0 ? race_silence_seconds : menu_silence_seconds;
+    if (!race_active_ || tick_ == 0)
+        return menu_silence_seconds;
+    if (role_ == Role::client)
+        return host_silence_seconds;
+    return peer_running ? peer_silence_seconds : menu_silence_seconds; // a joined PC still loading the race
 }
 void Session::send_lobby()
 {
@@ -482,16 +537,42 @@ void Session::poll()
 {
     if (socket_ < 0)
         return;
-    const auto s = static_cast<decltype(::socket(0, 0, 0))>(socket_);
+    {
+        // This PC did not run for a while: the others did not go silent, it did.
+        const auto t = now();
+        if (t - last_poll_ > suspended_seconds)
+        {
+            if (race_active_ && tick_ > 0 && role_ == Role::client && connected_ && !background_)
+                went_away(); // suspended without notice: the host may have raced on without it
+            host_heard_ = t;
+            for (auto &peer : peers_)
+                peer.last_heard = t;
+        }
+        last_poll_ = t;
+    }
     for (int i = 0; i < 256; ++i)
     {
         std::uint8_t buffer[1500];
         sockaddr_in from{};
         socklen_t from_size = sizeof from;
-        const auto n = ::recvfrom(s, reinterpret_cast<char *>(buffer), sizeof buffer, 0,
-                                  reinterpret_cast<sockaddr *>(&from), &from_size);
+        const auto n = ::recvfrom(static_cast<decltype(::socket(0, 0, 0))>(socket_), reinterpret_cast<char *>(buffer),
+                                  sizeof buffer, 0, reinterpret_cast<sockaddr *>(&from), &from_size);
         if (n <= 0)
+        {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // NEW, iOS port: iOS may take the sockets of an app it suspended; the
+            // socket then fails at once. A new one on the same port keeps this
+            // PC's address, by which the host knows it.
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNREFUSED)
+            {
+                std::fprintf(stderr, "LAN: socket lost (errno %d), opening it again\n", errno);
+                open(bound_port_);
+                if (socket_ < 0)
+                    return;
+            }
+#endif
             break;
+        }
         handle(buffer, static_cast<std::size_t>(n), &from, static_cast<unsigned>(from_size));
     }
     const auto t = now();
@@ -499,12 +580,19 @@ void Session::poll()
     const bool loading = race_active_ && tick_ == 0;
     if (role_ == Role::host && !loading)
         for (unsigned i = 0; i < peers_.size(); ++i)
-            if (peers_[i].size != 0 && t - peers_[i].last_heard > silence_limit())
+            if (peers_[i].size != 0 && t - peers_[i].last_heard > silence_limit(peers_[i].next != 0))
             {
                 drop_player(i + 1, "went silent");
                 break;
             }
-    if (role_ == Role::client && connected_ && !loading && t - host_heard_ > silence_limit())
+    if (role_ == Role::host && race_active_)
+        for (unsigned i = 0; i < peers_.size(); ++i)
+            if (peers_[i].size != 0 && peers_[i].next != 0 && peers_[i].next + ring - 2 * input_delay < tick_)
+            {
+                drop_player(i + 1, "fell too far behind"); // the steps it missed are no longer kept
+                break;
+            }
+    if (role_ == Role::client && connected_ && !loading && t - host_heard_ > silence_limit(true))
         lose_host("went silent");
     if (role_ == Role::client && !connected_)
     {
@@ -532,6 +620,7 @@ void Session::poll()
             send_host(packet, sizeof packet);
         }
         else
+        {
             for (const auto ip : {0xffffffffu, 0x7f000001u})
             {
                 std::uint8_t probe[8];
@@ -539,6 +628,21 @@ void Session::poll()
                 const auto target = address(ip, port);
                 send_to(probe, size, &target, sizeof target);
             }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            static double last_scan = -10;
+            if (t - last_scan > 1.5)
+            {
+                last_scan = t;
+                std::uint8_t probe[8];
+                const auto size = header(probe, discover);
+                for (const auto ip : subnet_hosts())
+                {
+                    const auto target = address(ip, port);
+                    send_to(probe, size, &target, sizeof target);
+                }
+            }
+#endif
+        }
     }
     if (role_ == Role::host && t - last_lobby_ > 0.25)
     {
@@ -633,6 +737,14 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
             handle_inputs(data, size, index);
         else if (type == race_end && size >= 10 && race_active_ && get32(data + 6) == race_id_ && index < max_players)
             ended_[index] = true;
+        else if (type == away_notice && size >= 14 && race_active_ && get32(data + 6) == race_id_ &&
+                 !peers_[index - 1].away && peers_[index - 1].next != 0)
+        {
+            peers_[index - 1].away = true;
+            peers_[index - 1].floor = get32(data + 10);
+            peers_[index - 1].own_from = UINT32_MAX;
+            std::fprintf(stderr, "LAN: %s went to the background at step %u\n", players_[index].name.c_str(), tick_);
+        }
         return;
     }
     if (role_ != Role::client)
@@ -733,44 +845,86 @@ void Session::handle_inputs(const std::uint8_t *data, std::size_t size, unsigned
     const unsigned count = data[inputs_header - 1];
     if (size < inputs_header + count * entry_bytes)
         return;
-    if (role_ == Role::host && from_row - 1u < peers_.size() && peers_[from_row - 1].publishing &&
-        peers_[from_row - 1].publishing->race_id == id)
-        peers_[from_row - 1].publishing.reset(); // that PC has started this race
+    Peer *peer = role_ == Role::host && from_row - 1u < peers_.size() ? &peers_[from_row - 1] : nullptr;
+    if (peer && peer->publishing && peer->publishing->race_id == id)
+        peer->publishing.reset(); // that PC has started this race
     if (id < inputs_race_)
         return;
     if (id != inputs_race_)
     {
         // Controls of a race this PC has not begun yet: keep them for it.
         inputs_race_ = id;
-        for (auto &r : input_tick_)
-            r.fill(0);
+        std::fill(input_tick_.begin(), input_tick_.end(), 0u);
         newest_.fill(0);
         for (auto &r : remote_hash_tick_)
             r.fill(0);
     }
-    if (role_ == Role::client && race_active_ && id == race_id_)
+    const bool running = race_active_ && id == race_id_;
+    if (peer && running)
+        peer->next = std::max(peer->next, get32(data + 23));
+    if (role_ == Role::client && running)
+    {
         for (unsigned row = 0; row < max_players; ++row)
             if (data[10] & (1u << row))
                 ended_[row] = true;
+        // The host's newest word on this PC's own row (an older datagram may arrive late).
+        const auto host_tick = get32(data + 23), own_from = get32(data + 27);
+        if (host_tick >= host_seen_tick_)
+        {
+            host_seen_tick_ = host_tick;
+            if (!await_away_ack_ || own_from == UINT32_MAX)
+            {
+                await_away_ack_ = false;
+                own_from_ = own_from;
+            }
+        }
+    }
     for (unsigned i = 0; i < count; ++i)
     {
         const auto *e = data + inputs_header + i * entry_bytes;
         const unsigned row = e[0];
         const auto tick = get32(e + 1);
-        if (row >= max_players || (role_ == Role::host ? row != from_row : row == local_index_))
+        if (row >= max_players || decided(row, tick))
             continue;
-        std::memcpy(inputs_[row][tick % ring].bytes.data(), e + 5, 32);
-        input_tick_[row][tick % ring] = tick + 1u;
-        newest_[row] = std::max(newest_[row], tick + 1u);
+        if (peer)
+        {
+            // A joined PC's own row, for a step the host has not decided yet.
+            if (row != from_row || (running && tick < tick_))
+                continue;
+            if (peer->away && running)
+            {
+                peer->away = false;
+                peer->floor = 0;
+                peer->own_from = tick;
+                std::fprintf(stderr, "LAN: %s is back at step %u\n", players_[from_row].name.c_str(), tick);
+            }
+        }
+        TickInput input;
+        std::memcpy(input.bytes.data(), e + 5, 32);
+        decide(row, tick, input);
     }
     const auto hash_tick = get32(data + 11);
     std::uint64_t hash = 0;
     for (int i = 0; i < 8; ++i)
         hash |= std::uint64_t(data[15 + i]) << (8 * i);
-    if (hash_tick != 0 && race_active_ && id == race_id_)
+    if (hash_tick != 0 && running)
         compare_hash(from_row, hash_tick, hash);
     if (role_ == Role::host && race_active_)
         last_send_ = -1.0; // pass them on at the next poll
+}
+bool Session::decided(unsigned row, std::uint32_t tick) const noexcept
+{
+    return input_tick_[row * ring + tick % ring] == tick + 1u;
+}
+TickInput &Session::slot(unsigned row, std::uint32_t tick) noexcept
+{
+    return inputs_[row * ring + tick % ring];
+}
+void Session::decide(unsigned row, std::uint32_t tick, const TickInput &input) noexcept
+{
+    slot(row, tick) = input;
+    input_tick_[row * ring + tick % ring] = tick + 1u;
+    newest_[row] = std::max(newest_[row], tick + 1u);
 }
 void Session::compare_hash(unsigned row, std::uint32_t tick, std::uint64_t hash)
 {
@@ -836,14 +990,25 @@ void Session::begin_race(std::uint32_t race_id, std::uint32_t seed, unsigned loc
     if (inputs_race_ != race_id)
     {
         inputs_race_ = race_id;
-        for (auto &r : input_tick_)
-            r.fill(0);
+        std::fill(input_tick_.begin(), input_tick_.end(), 0u);
         newest_.fill(0);
         for (auto &r : remote_hash_tick_)
             r.fill(0);
     }
-    input_tick_[local_row_].fill(0);
-    newest_[local_row_] = 0;
+    if (role_ == Role::host)
+    {
+        std::fill_n(input_tick_.begin() + std::ptrdiff_t(local_row_ * ring), ring, 0u);
+        newest_[local_row_] = 0;
+    }
+    outgoing_tick_.fill(0);
+    outgoing_newest_ = 0;
+    for (auto &peer : peers_)
+    {
+        peer.next = peer.floor = peer.own_from = 0;
+        peer.away = false;
+    }
+    own_from_ = host_seen_tick_ = 0;
+    await_away_ack_ = false;
     // Rows without a player here to send controls: the players who left, or
     // everyone else when this PC is no longer in a game.
     for (unsigned row = 0; row < max_players; ++row)
@@ -870,16 +1035,57 @@ void Session::end_race()
             send_host(packet, sizeof packet);
     }
 }
-bool Session::ready() const noexcept
+bool Session::away(unsigned row)
+{
+    auto &peer = peers_[row - 1];
+    if (peer.size == 0)
+        return true; // dropped
+    if (peer.next == 0)
+        return false; // still loading the race: everyone waits for it
+    if (!peer.away && (now() - peer.last_heard > away_seconds || peer.next + away_steps < tick_))
+    {
+        peer.away = true;
+        peer.own_from = UINT32_MAX;
+        std::fprintf(stderr, "LAN: %s is away at step %u, the race goes on without its controls\n",
+                     players_[row].name.c_str(), tick_);
+    }
+    return peer.away;
+}
+bool Session::ready()
 {
     if (!race_active_ || tick_ < input_delay)
         return true;
     if (inputs_race_ != race_id_)
         return false;
     for (unsigned row = 0; row < rows_; ++row)
-        if (row != local_row_ && !ended_[row] && input_tick_[row][tick_ % ring] != tick_ + 1u)
+    {
+        if (decided(row, tick_))
+            continue;
+        if (role_ == Role::client)
+        {
+            if (row == local_row_ && tick_ >= own_from_ && outgoing_tick_[tick_ % outgoing_ring] == tick_ + 1u)
+                continue; // this player's own controls
+            if (connected_ && !ended_[0])
+                return false; // the host decides this step
+            continue;         // the host left or ended the race: nobody to wait for
+        }
+        if (row == local_row_ || !(ended_[row] || row >= players_.size() || away(row)))
             return false;
+        if (row < players_.size() && !ended_[row] && tick_ < peers_[row - 1].floor)
+            return false; // sent before it went away: on its way
+        // A player who left or is away: the last controls without driving, the
+        // car rolls on. The host decides it for every PC.
+        auto input = last_[row];
+        std::fill_n(input.bytes.begin(), 10, std::uint8_t{0});
+        decide(row, tick_, input);
+        last_send_ = -1.0; // tell the others at the next poll
+    }
     return true;
+}
+bool Session::behind() const noexcept
+{
+    return role_ == Role::client && race_active_ && connected_ && tick_ >= input_delay &&
+           newest_[0] > tick_ + input_delay + 2; // the host is at newest_[0] - input_delay
 }
 std::array<TickInput, max_players> Session::consume()
 {
@@ -889,27 +1095,60 @@ std::array<TickInput, max_players> Session::consume()
     {
         if (t < input_delay)
             continue;
-        if (input_tick_[row][t % ring] == t + 1u && (row == local_row_ || !ended_[row]))
-            out[row] = last_[row] = inputs_[row][t % ring];
+        // The host's decision first: for this PC's own row it is the same
+        // controls, or the host's while this PC was away.
+        if (decided(row, t))
+            out[row] = last_[row] = slot(row, t);
+        else if (row == local_row_ && role_ == Role::client && t >= own_from_ &&
+                 outgoing_tick_[t % outgoing_ring] == t + 1u)
+            out[row] = last_[row] = outgoing_[t % outgoing_ring];
         else
         {
-            // A player who left: the last controls without driving, the car rolls to a stop.
+            // Not decided (the host has gone): the last controls without driving.
             out[row] = last_[row];
             std::fill_n(out[row].bytes.begin(), 10, std::uint8_t{0});
         }
     }
     const auto ahead = t + input_delay;
-    inputs_[local_row_][ahead % ring] = latest_local_;
-    input_tick_[local_row_][ahead % ring] = ahead + 1u;
-    newest_[local_row_] = ahead + 1u;
-    send_inputs();
+    if (role_ == Role::host)
+        decide(local_row_, ahead, latest_local_);
+    else
+    {
+        outgoing_[ahead % outgoing_ring] = latest_local_;
+        outgoing_tick_[ahead % outgoing_ring] = ahead + 1u;
+        outgoing_newest_ = ahead + 1u;
+    }
     ++tick_;
+    send_inputs();
     return out;
+}
+void Session::set_background(bool background)
+{
+    if (background && !background_ && role_ == Role::client && connected_ && race_active_ && tick_ > 0)
+    {
+        send_inputs(); // the controls this PC already applies reach the host
+        went_away();
+    }
+    background_ = background;
+}
+// Joined PC: it stops running (or ran no frames for a while). The host is told
+// how far this PC's controls go; until the host says from which step it takes
+// them again, this PC applies the host's decision for its own row too.
+void Session::went_away()
+{
+    own_from_ = UINT32_MAX;
+    await_away_ack_ = true;
+    std::uint8_t packet[14];
+    const auto n = header(packet, away_notice);
+    put32(packet + n, race_id_);
+    put32(packet + n + 4, outgoing_newest_);
+    for (int i = 0; i < 3; ++i)
+        send_host(packet, sizeof packet);
 }
 void Session::send_inputs()
 {
     last_send_ = now();
-    if (!race_active_ || socket_ < 0)
+    if (!race_active_ || socket_ < 0 || background_)
         return;
     std::uint32_t hash_tick = 0;
     std::uint64_t hash = 0;
@@ -919,45 +1158,64 @@ void Session::send_inputs()
             hash_tick = local_hash_tick_[k];
             hash = local_hash_[k];
         }
-    std::uint8_t packet[1400];
     std::uint8_t ended = 0;
     for (unsigned row = 0; row < max_players; ++row)
         if (ended_[row] && row != local_row_)
             ended |= std::uint8_t(1u << row);
-    auto build = [&](unsigned skip_row, std::uint32_t window) {
+    std::uint8_t packet[1400];
+    const auto begin = [&](std::uint32_t own_from) {
         auto n = header(packet, inputs);
         put32(packet + n, race_id_);
         packet[n + 4] = role_ == Role::host ? ended : 0;
         put32(packet + n + 5, hash_tick);
         for (int i = 0; i < 8; ++i)
             packet[n + 9 + i] = static_cast<std::uint8_t>(hash >> (8 * i));
-        n = inputs_header;
-        unsigned count = 0;
-        for (unsigned row = 0; row < rows_; ++row)
-        {
-            if (row == skip_row || (role_ == Role::client && row != local_row_))
-                continue;
-            const auto newest = newest_[row];
-            for (auto tick = newest > window ? newest - window : 0u; tick < newest; ++tick)
-            {
-                if (input_tick_[row][tick % ring] != tick + 1u || n + entry_bytes > sizeof packet)
-                    continue;
-                packet[n] = static_cast<std::uint8_t>(row);
-                put32(packet + n + 1, tick);
-                std::memcpy(packet + n + 5, inputs_[row][tick % ring].bytes.data(), 32);
-                n += entry_bytes;
-                ++count;
-            }
-        }
-        packet[inputs_header - 1] = static_cast<std::uint8_t>(count);
-        return n;
+        put32(packet + n + 17, tick_); // the first step this PC has not run
+        put32(packet + n + 21, own_from);
+        return inputs_header;
+    };
+    const auto add = [&](std::size_t &n, unsigned row, std::uint32_t tick, const TickInput &input) {
+        packet[n] = static_cast<std::uint8_t>(row);
+        put32(packet + n + 1, tick);
+        std::memcpy(packet + n + 5, input.bytes.data(), 32);
+        n += entry_bytes;
+        ++packet[inputs_header - 1];
     };
     if (role_ == Role::client)
-        send_host(packet, build(max_players, client_redundancy));
-    else
-        for (unsigned i = 0; i < peers_.size(); ++i)
-            if (peers_[i].size != 0)
-                send_to(packet, build(i + 1, relay_redundancy), peers_[i].address.data(), peers_[i].size);
+    {
+        // This player's latest steps, repeated until they are old.
+        auto n = begin(0);
+        packet[inputs_header - 1] = 0;
+        const auto newest = outgoing_newest_;
+        for (auto tick = newest > client_redundancy ? newest - client_redundancy : 0u; tick < newest; ++tick)
+            if (outgoing_tick_[tick % outgoing_ring] == tick + 1u)
+                add(n, local_row_, tick, outgoing_[tick % outgoing_ring]);
+        send_host(packet, n);
+        return;
+    }
+    // Every row's decided steps from the first one that PC has not run, its own
+    // row included (the host may have decided it): a PC catching up after
+    // being away gets several datagrams.
+    std::uint32_t newest = 0;
+    for (unsigned row = 0; row < rows_; ++row)
+        newest = std::max(newest, newest_[row]);
+    for (const auto &peer : peers_)
+    {
+        if (peer.size == 0)
+            continue;
+        auto tick = std::max(peer.next, newest > ring ? newest - std::uint32_t(ring) : 0u);
+        // At least one datagram: with nothing new, the hash and the ended rows still travel.
+        for (unsigned d = 0; d < relay_packets && (d == 0 || tick < newest); ++d)
+        {
+            auto n = begin(peer.own_from);
+            packet[inputs_header - 1] = 0;
+            for (; tick < newest && n + rows_ * entry_bytes <= sizeof packet; ++tick)
+                for (unsigned row = 0; row < rows_; ++row)
+                    if (decided(row, tick))
+                        add(n, row, tick, slot(row, tick));
+            send_to(packet, n, peer.address.data(), peer.size);
+        }
+    }
 }
 void Session::report_hash(std::uint32_t tick, std::uint64_t hash)
 {

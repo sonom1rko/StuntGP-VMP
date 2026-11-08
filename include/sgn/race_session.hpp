@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/source_transport_storage.hpp"
 #include "sgn/source_transport_matrix.hpp"
 #include "sgn/audio_environment.hpp"
@@ -134,13 +135,14 @@ struct RaceSessionState
     LevelAudioState audio_level;
     LevelOverrideOptions options;
     AudioMusicTrack music;
-    std::array<ControllerOverlayTransition, 4> overlays;
-    std::array<ControllerHudCountdown, 4> hud_countdown;
-    std::array<RaceHudLayout, 4> hud_layout;
+    // NEW (LAN, six players): per controller, see contact::player::controller_capacity.
+    std::array<ControllerOverlayTransition, contact::player::controller_capacity> overlays;
+    std::array<ControllerHudCountdown, contact::player::controller_capacity> hud_countdown;
+    std::array<RaceHudLayout, contact::player::controller_capacity> hud_layout;
     RaceHudMargins hud_margins;
     SessionUiState ui; // persistent source UI/font/star owners, shared with frontend views
-    std::array<CameraLifecycle, 4> camera_lifecycle;
-    std::array<CameraPresentationState, 4> camera_presentation;
+    std::array<CameraLifecycle, contact::player::controller_capacity> camera_lifecycle;
+    std::array<CameraPresentationState, contact::player::controller_capacity> camera_presentation;
     CameraBank camera_bank;
     CameraSessionState camera_session;
     CameraMatrix frame_projection{}, frame_world_view{};

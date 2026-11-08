@@ -1,4 +1,12 @@
 #include "sgn/platform/sdl3_input.hpp"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include "sgn/platform/ios_touch_controls.hpp"
+#include "sgn/platform/touch_key_alias.hpp"
+#endif
+#endif
+#include <array>
 #include "sgn/platform/sdl3_runtime.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -189,12 +197,70 @@ SdlMenuKeyboardAcquisition::SdlMenuKeyboardAcquisition()
     : thread_(std::hash<std::thread::id>{}(std::this_thread::get_id()))
 {
 }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+namespace
+{
+// NEW, iOS port: the game samples the keyboard state once per frame, so a key pressed and released
+// between two reads (a tap on an iOS keyboard, or the ones the simulator sends) would be lost. Each
+// press is queued and read as one frame pressed, then released for a few frames (the menus skip a
+// press that follows another too closely), so every press counts.
+constexpr std::uint8_t released_frames = 8;
+struct KeyPresses
+{
+    std::array<std::uint8_t, SDL_SCANCODE_COUNT> pending{}, gap{};
+};
+KeyPresses &key_presses()
+{
+    static KeyPresses presses;
+    return presses;
+}
+bool SDLCALL queue_key(void *, SDL_Event *e)
+{
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.scancode < SDL_SCANCODE_COUNT)
+    {
+        auto &pending = key_presses().pending[e->key.scancode];
+        if (pending < 8)
+            ++pending;
+    }
+    return true;
+}
+} // namespace
+#endif
 void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> state)
 {
     if (std::hash<std::thread::id>{}(std::this_thread::get_id()) != thread_)
         throw FormatError("keyboard acquisition requires the event-pump thread");
     int count = 0;
     const bool *keys = SDL_GetKeyboardState(&count);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    static const bool watching = SDL_AddEventWatch(queue_key, nullptr);
+    (void)watching;
+    static std::array<bool, SDL_SCANCODE_COUNT> merged{}, touched{};
+    auto &presses = key_presses();
+    ios::update_touch_controls_visibility();
+    for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
+    {
+        // The touch controls hold keys too (ios_touch_controls.hpp); their taps queue like key presses.
+        const auto key = SDL_Scancode(i);
+        presses.pending[i] = std::uint8_t(std::min(8u, presses.pending[i] + ios::take_touch_presses(key)));
+        touched[i] = ios::touch_key_held(key);
+        const bool held = (keys && int(i) < count && keys[i]) || touched[i];
+        bool down = held;
+        if (presses.gap[i] != 0)
+            --presses.gap[i]; // released frames after a shown press
+        else if (presses.pending[i] != 0)
+        {
+            --presses.pending[i];
+            presses.gap[i] = released_frames;
+            down = true;
+        }
+        if (held && presses.pending[i] != 0)
+            --presses.pending[i]; // a held key is its own press
+        merged[i] = down;
+    }
+    keys = merged.data();
+    count = SDL_SCANCODE_COUNT;
+#endif
     KeyboardSnapshot snapshot{std::span<const bool>(keys, keys ? std::size_t(count) : 0u),
                               std::uint32_t(SDL_GetModState()), std::uint32_t(SDL_GetMouseState(nullptr, nullptr)),
                               [](int scancode) {
@@ -202,6 +268,13 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
                                       SDL_GetKeyFromScancode(SDL_Scancode(scancode), SDL_KMOD_NONE, false));
                               }};
     fill_virtual_key_state(state, snapshot);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // A touch button also holds the key the player chose for its race action (touch_key_alias.hpp).
+    for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
+        if (touched[i])
+            if (const auto vk = virtual_key_of_scancode(int(i)); vk && touch_key_alias[vk])
+                state[touch_key_alias[vk]] |= vk_down;
+#endif
 }
 
 std::array<std::byte, 80> direct_input_joystate(const JoystickReading &reading, AxisRange x, AxisRange y)
@@ -318,9 +391,36 @@ SdlMenuDirectInputStartup::SdlMenuDirectInputStartup()
             continue; // a device that cannot be opened is not registered (CreateDevice failure)
         }
         registry_.devices[registry_.device_count] = devices_[registry_.device_count].get();
+        ids_[registry_.device_count] = std::uint32_t(ids[i]);
         ++registry_.device_count;
     }
     SDL_free(ids);
+}
+unsigned SdlMenuDirectInputStartup::add_new_joysticks()
+{
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    unsigned added = 0;
+    for (int i = 0; ids && i < count && registry_.device_count < devices_.size(); ++i)
+    {
+        const auto id = std::uint32_t(ids[i]);
+        if (std::find(ids_.begin(), ids_.begin() + registry_.device_count, id) != ids_.begin() + registry_.device_count)
+            continue;
+        try
+        {
+            devices_[registry_.device_count] = std::make_unique<SdlMenuDirectInputDevice>(id);
+        }
+        catch (const SdlError &)
+        {
+            continue;
+        }
+        registry_.devices[registry_.device_count] = devices_[registry_.device_count].get();
+        ids_[registry_.device_count] = id;
+        ++registry_.device_count;
+        ++added;
+    }
+    SDL_free(ids);
+    return added;
 }
 SdlMenuDirectInputStartup::~SdlMenuDirectInputStartup() = default;
 } // namespace sgn::platform

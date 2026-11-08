@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "sgn/source_normal_race_initialize.hpp"
 #include "sgn/source_race_config_receivers.hpp"
 #include "sgn/source_initial_grid.hpp"
@@ -47,7 +48,7 @@ class Initialize final
     }
     auto &controller(W site) const
     {
-        if (w_.controls.current >= 4)
+        if (w_.controls.current >= contact::player::controller_capacity)
             gap(site, 0, "race initialization current controller outside four source owners");
         return w_.controls.controllers[w_.controls.current];
     }
@@ -248,10 +249,16 @@ class Initialize final
         for (auto &c : w_.controls.controllers)
             c.active = 0;
         const W split = w_.split_setting;
-        const W count = split > 4 ? 0u : split == 0 ? 1u : split <= 2 ? 2u : split;
+        W count = split > 4 ? 0u : split == 0 ? 1u : split <= 2 ? 2u : split;
+        // NEW (LAN, six players): players 5 and 6 take controllers 4 and 5.
+        const auto extra = split == 4 ? std::min<W>(w_.frontend_launch.extra_players, 2u) : 0u;
+        count += extra;
+        w_.controls.count = 4u + extra;
         for (W i = 0; i < count; ++i)
         {
-            const W target = i == 0 ? w_.trial_selection.split_selection : w_.other_selected_vehicles[i - 1u];
+            const W target = i == 0   ? w_.trial_selection.split_selection
+                             : i < 4u ? w_.other_selected_vehicles[i - 1u]
+                                      : w_.frontend_launch.extra_selected_vehicles[i - 4u];
             auto &c = w_.controls.controllers[i];
             c.vehicle = target;
             c.active = 1;   // 4026F7/6FD before404310.
@@ -263,7 +270,7 @@ class Initialize final
     { // 447BD0 has no eager validation of later vehicle identities.
         const W saved = w_.controls.current;
         w_.controls.current = 0;
-        for (W count = 0; count < 4; ++count)
+        for (W count = 0; count < w_.controls.count; ++count)
         {
             if (w_.vehicles.physics[observed(0x447bf5)].energy_exempt == 0)
                 set_hud_countdown(w_.hud_countdown, w_.controls.current, w_.selected_hud, ticks);
@@ -393,7 +400,7 @@ class Initialize final
         records_and_length();
         cameras();
         countdown(60);
-        for (W i = 0; i < 4; ++i)
+        for (W i = 0; i < w_.controls.count; ++i)
         {
             const auto active = w_.controls.controllers[i].active;
             w_.controls.current = i;

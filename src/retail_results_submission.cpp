@@ -36,7 +36,7 @@ double k(unsigned address)
 }
 unsigned selected(RaceHudView hud)
 {
-    require(hud.selected_hud < 4, "results selected HUD identity");
+    require(hud.selected_hud < contact::player::controller_capacity, "results selected HUD identity");
     return hud.selected_hud;
 }
 
@@ -91,7 +91,7 @@ void hud_store(RaceHudView hud, unsigned identity, unsigned offset, double value
 }
 unsigned controller_vehicle(const ResultsWorld &w)
 {
-    require(w.hud.controls.current < 4, "results current controller identity");
+    require(w.hud.controls.current < contact::player::controller_capacity, "results current controller identity");
     const auto v = w.hud.controls.controllers[w.hud.controls.current].vehicle;
     require(v < 6, "results controller vehicle identity");
     return v;

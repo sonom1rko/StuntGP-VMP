@@ -18,9 +18,6 @@ void refresh_lan_texts(FrontendState &);
 // for every PC in a game the lobby (mode, players, READY), and between races
 // the players while the host chooses.
 void prepare_lan_multi_rows(FrontendState &);
-// The physical input slot of a LAN race row: this PC's player keeps its own,
-// the other PCs' players take the slots 1..4 it does not use, in row order.
-std::uint32_t lan_player_slot(unsigned row, unsigned local_row, std::uint32_t local_slot) noexcept;
 std::uint32_t create_frontend_lan_wait_page(FrontendState &, std::uint32_t music_key, SourceNavigationPageServices &,
                                            SourceMainPageServices &);
 void destroy_frontend_lan_wait_page(FrontendState &, std::uint32_t page);

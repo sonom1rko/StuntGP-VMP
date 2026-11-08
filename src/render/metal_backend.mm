@@ -1,4 +1,5 @@
 #import <Metal/Metal.h>
+#include <TargetConditionals.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include "sgn/render/metal_backend.hpp"
 #include "sgn/host_texture_processing.hpp"
@@ -485,7 +486,9 @@ class MetalBackend final : public IOffscreenRenderBackend
         layer_.device = device_;
         layer_.pixelFormat = color_format_;
         layer_.framebufferOnly = NO; // surfaces reach the drawable through a copy
+#if !TARGET_OS_IPHONE
         layer_.displaySyncEnabled = YES;
+#endif // iOS presents in step with the display always (no displaySyncEnabled)
     }
     ~MetalBackend() override
     {
@@ -514,8 +517,10 @@ class MetalBackend final : public IOffscreenRenderBackend
     void set_vsync(bool enabled) override
     {
         vsync_ = enabled;
+#if !TARGET_OS_IPHONE
         if (layer_)
             layer_.displaySyncEnabled = enabled;
+#endif
     }
     std::uint32_t apply_quality(const RenderQuality &quality) override
     {

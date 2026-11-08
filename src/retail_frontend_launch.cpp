@@ -59,6 +59,8 @@ void clear_frontend_race_selection(FrontendLaunchWorld &w)
     s.catalog_count = get(w.frontend.source_bytes(0x5f26a8, 4), 0);
     for (unsigned i = 0; i < 4; ++i)
         s.input_bindings[i] = {0xffffu, i + 1};
+    s.extra_players = 0; // NEW (LAN)
+    s.extra_selected_vehicles = {};
     s.setting_60d744 = get(w.frontend.source_bytes(0x5df5f0, 4), 0);
 }
 void bind_frontend_race_input(FrontendLaunchState &s, std::uint32_t controller, std::uint32_t vehicle,

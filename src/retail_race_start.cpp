@@ -8,7 +8,7 @@ namespace
 {
 unsigned selected_vehicle(const contact::player::Controls &controls)
 {
-    if (controls.current >= 4)
+    if (controls.current >= contact::player::controller_capacity)
         throw std::out_of_range("race controller selector");
     const auto vehicle = controls.controllers[controls.current].vehicle;
     if (vehicle >= 6)

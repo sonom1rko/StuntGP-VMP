@@ -112,7 +112,7 @@ class Hud
     std::span<std::uint32_t, 35> d;
     unsigned vehicle(unsigned controller) const
     {
-        require(controller < 4, "HUD controller identity outside four owners");
+        require(controller < contact::player::controller_capacity, "HUD controller identity outside four owners");
         const auto id = f.hud.controls.controllers[controller].vehicle;
         require(id < 6, "HUD vehicle identity outside six owners");
         return id;
@@ -131,7 +131,7 @@ class Hud
     }
     std::uint32_t &h(unsigned offset)
     {
-        require(f.hud.selected_hud < 4 && offset >= 0x2c, "HUD computed field identity");
+        require(f.hud.selected_hud < contact::player::controller_capacity && offset >= 0x2c, "HUD computed field identity");
         const auto relative = offset - 0x2c, index = relative / 0x24, field = relative % 0x24;
         require(index < 18 && (field == 0 || field == 4), "HUD computed field outside canonical words");
         auto &e = f.hud.layouts[f.hud.selected_hud].elements[index];
@@ -424,7 +424,7 @@ class Hud
         const double ratio = double(car.energy) / car.energy_capacity;
         const float stored_ratio = static_cast<float>(ratio);
         const auto selected = f.hud.selected_hud;
-        require(selected < 4, "energy HUD identity");
+        require(selected < contact::player::controller_capacity, "energy HUD identity");
         auto &phase = f.hud.layouts[selected].elements[17].word_1c;
         if (ratio < parameters.turbo_energy_threshold || std::isnan(ratio))
         {
@@ -1078,7 +1078,7 @@ void Hud::notice_text_442e30()
     if (f.frame_pause == 1)
         return;
     const auto controller = f.hud.controls.current;
-    require(controller < 4, "HUD notice controller identity");
+    require(controller < contact::player::controller_capacity, "HUD notice controller identity");
     const auto limit = static_cast<std::uint32_t>(f.hud.margins.y) + 40u;
     const auto &notices = f.hud.controls.controllers[controller].notices;
     for (const auto &notice : notices)
@@ -1100,7 +1100,7 @@ void Hud::notice_text_442e30()
 }
 void Hud::run()
 {
-    require(f.hud.controls.current < 4, "HUD parent current controller outside four owners");
+    require(f.hud.controls.current < contact::player::controller_capacity, "HUD parent current controller outside four owners");
     f.hud.selected_hud = f.hud.controls.current;
     std::fill(d.begin(), d.end(), 0u);
     prepare_hud_layout_447d80(f.hud);

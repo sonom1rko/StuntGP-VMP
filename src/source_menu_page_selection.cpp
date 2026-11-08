@@ -4,6 +4,7 @@
 #include "sgn/source_options_page.hpp"
 #include "sgn/source_video_options_page.hpp"
 #include "sgn/host_graphics_page.hpp"
+#include "sgn/host_controls_page.hpp"
 #include "sgn/source_single_page.hpp"
 #include "sgn/source_selection_pages.hpp"
 #include "sgn/source_save_page.hpp"
@@ -210,6 +211,11 @@ void SourceMenuPageSelectionChildren::close_page(FrontendState &frontend, std::u
         destroy_host_graphics_page_r23(frontend, page);
         return;
     } // NEW HOST (R23)
+    if (callback == host_controls_page_close)
+    {
+        destroy_host_controls_page(frontend, page);
+        return;
+    } // NEW: CONTROLS page
     if (callback == 0x45a7f0)
     {
         destroy_frontend_single_page_children_45a7f0(frontend, page);

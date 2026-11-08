@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_time_trial.hpp"
 namespace sgn::retail
 {
@@ -23,8 +24,8 @@ struct RaceHudMargins
 struct RaceHudView
 {
     contact::player::Controls &controls;
-    std::span<ControllerHudCountdown, 4> countdown;
-    std::span<RaceHudLayout, 4> layouts;
+    std::span<ControllerHudCountdown, contact::player::controller_capacity> countdown;
+    std::span<RaceHudLayout, contact::player::controller_capacity> layouts;
     unsigned &selected_hud; // 61B740 identity; distinct from Controls.current
     RaceHudMargins &margins;
 };

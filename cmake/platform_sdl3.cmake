@@ -1,4 +1,9 @@
 include_guard(GLOBAL)
+# NEW, iOS port: this file also builds the iOS app (CMAKE_SYSTEM_NAME iOS).
+set(SGN_IOS OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(SGN_IOS ON)
+endif()
 # Fase 3 (porting macOS/Linux): lo strato piattaforma su SDL3, solo fuori da Windows.
 # La build Windows non include questo file: Win32, XAudio2 e DirectInput restano come sono.
 # macOS: brew install sdl3. Linux: l'immagine tools/porting/linux-baseline.Dockerfile compila
@@ -101,6 +106,13 @@ endif()
 add_library(sgn_platform_sdl3_input STATIC src/platform/sdl3_input.cpp src/menu_keyboard_acquisition.cpp
   src/menu_directinput_acquisition.cpp src/menu_input_producer.cpp)
 target_link_libraries(sgn_platform_sdl3_input PUBLIC sgn_platform_sdl3)
+if(SGN_IOS)
+  # NEW, iOS port: the on-screen touch controls (UIKit), read with the keyboard.
+  target_sources(sgn_platform_sdl3_input PRIVATE src/platform/ios_touch_controls.mm)
+  set_source_files_properties(src/platform/ios_touch_controls.mm PROPERTIES LANGUAGE CXX
+    COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+  target_link_libraries(sgn_platform_sdl3_input PUBLIC "-framework UIKit" "-framework QuartzCore")
+endif()
 if(BUILD_TESTING)
   add_executable(platform_sdl3_input_tests tests/platform_sdl3_input_tests.cpp)
   target_link_libraries(platform_sdl3_input_tests PRIVATE sgn_platform_sdl3_input)
@@ -116,15 +128,29 @@ if(BUILD_TESTING)
   target_link_libraries(platform_sdl3_window_tests PRIVATE sgn_platform_sdl3_window)
   add_test(NAME platform_sdl3_window_contracts COMMAND platform_sdl3_window_tests)
 endif()
+# NEW, iOS port: Metal only (no Vulkan SDK on iOS). The shaders are the ones a macOS build generated
+# (SGN_HOST_SHADER_DIR = <macOS build>/shaders): their tools run on the Mac, not on the iPhone.
+if(SGN_IOS)
+  set(SGN_HOST_SHADER_DIR "" CACHE PATH "shaders/ of a macOS build of this tree (iOS cross build)")
+  if(NOT EXISTS "${SGN_HOST_SHADER_DIR}/sgn_polygon_vs_msl.h")
+    message(FATAL_ERROR "iOS: set SGN_HOST_SHADER_DIR to the shaders folder of a macOS build (see tools/porting/build_ios.sh).")
+  endif()
+endif()
 # Fase 4.2: the Vulkan 1.3 rendering backend (docs/FASE4-PROPOSTA.md). macOS: brew install molten-vk
 # vulkan-loader vulkan-headers; Linux images: libvulkan-dev and lavapipe (mesa-vulkan-drivers).
+if(NOT SGN_IOS)
 find_package(Vulkan 1.3 QUIET)
-if(NOT Vulkan_FOUND)
+endif()
+if(NOT Vulkan_FOUND AND NOT SGN_IOS)
   message(FATAL_ERROR "Vulkan >= 1.3 non trovato. macOS: brew install molten-vk vulkan-loader vulkan-headers; "
                       "Linux: vedi tools/porting/linux-baseline.Dockerfile.")
 endif()
 # Fase 4.4/4.7: one shader source. The HLSL lives in host_shader_text.hpp, shared with the D3D12 code;
 # sgn_shader_text writes each variant and glslang's HLSL front end compiles it to SPIR-V.
+if(SGN_IOS)
+  set(sgn_shader_dir ${SGN_HOST_SHADER_DIR})
+  add_custom_target(sgn_polygon_shaders)
+else()
 find_program(SGN_GLSLANG NAMES glslangValidator glslang REQUIRED)
 if(APPLE)
   find_program(SGN_SPIRV_CROSS NAMES spirv-cross REQUIRED) # brew install spirv-cross
@@ -178,6 +204,8 @@ foreach(variant post_fxaa post_bloom post_fxaa_bloom)
   sgn_shader_stage(${variant} composite frag sgn_${variant}_ps --shift-sampler-binding 2)
 endforeach()
 add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_headers})
+endif() # NOT SGN_IOS: shader generation
+if(NOT SGN_IOS)
 add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
 target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan
   host_texture_upscale)
@@ -200,13 +228,19 @@ if(BUILD_TESTING)
   target_link_libraries(render_vulkan_surface_tests PRIVATE sgn_render_vulkan)
   add_test(NAME render_vulkan_surface_contracts COMMAND render_vulkan_surface_tests)
 endif()
+endif() # NOT SGN_IOS: Vulkan backend
 # Fase 4.5: the Renderer of the source menu and the race on the backend, with the capture-side
 # libraries it validates submissions with (on Windows they belong to the runtime block).
 include(cmake/host_graphics.cmake)
 add_library(sgn_renderer_portable STATIC src/renderer_portable.cpp src/host_frame_phase.cpp src/render/backend_select.cpp src/polygon_submission.cpp
   src/polygon_device_context.cpp src/host_texture_upscale_d3d12.cpp)
-target_link_libraries(sgn_renderer_portable PUBLIC sgn_render_vulkan polygon_command_capture retail_device_setup
+target_link_libraries(sgn_renderer_portable PUBLIC polygon_command_capture retail_device_setup
   host_graphics host_wide_layout host_texture_upscale)
+if(SGN_IOS)
+  target_compile_definitions(sgn_renderer_portable PRIVATE SGN_NO_VULKAN=1)
+else()
+  target_link_libraries(sgn_renderer_portable PUBLIC sgn_render_vulkan)
+endif()
 if(APPLE)
   # Fase 4.7: Metal beside Vulkan. Objective-C++ through the C++ rule, so the project's flags apply.
   add_library(sgn_render_metal STATIC src/render/metal_backend.mm)
@@ -232,6 +266,7 @@ if(BUILD_TESTING)
   target_link_libraries(renderer_portable_tests PRIVATE sgn_renderer_portable)
   add_test(NAME renderer_portable_contracts COMMAND renderer_portable_tests)
 endif()
+if(NOT SGN_IOS)
 # Hands-on check of the window backend (swapchain): build/sgn_vulkan_demo.
 add_executable(sgn_vulkan_demo tools/porting/vulkan_demo.cpp)
 target_link_libraries(sgn_vulkan_demo PRIVATE sgn_render_vulkan sgn_platform_sdl3_window)
@@ -239,12 +274,15 @@ target_link_libraries(sgn_vulkan_demo PRIVATE sgn_render_vulkan sgn_platform_sdl
 # software DirectSound): build/sgn_platform_demo.
 add_executable(sgn_platform_demo tools/porting/platform_demo.cpp)
 target_link_libraries(sgn_platform_demo PRIVATE sgn_platform_sdl3_window sgn_platform_sdl3_input sgn_platform_sdl3_audio)
+endif() # NOT SGN_IOS: desktop demos
+if(NOT SGN_IOS)
 if(BUILD_TESTING)
   # Starts and closes itself without a display (60 frames, SDL dummy video and audio).
   add_test(NAME platform_demo_smoke COMMAND sgn_platform_demo)
   set_tests_properties(platform_demo_smoke PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SGN_DEMO_FRAMES=60" PASS_REGULAR_EXPRESSION "WM_QUIT: fine")
 endif()
+endif() # NOT SGN_IOS: platform demo
 # Listening check, not a test: build/sgn_audio_demo plays on the default output device.
 add_executable(sgn_audio_demo tools/porting/audio_demo.cpp)
 target_link_libraries(sgn_audio_demo PRIVATE sgn_platform_sdl3_audio)

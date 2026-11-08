@@ -53,7 +53,7 @@ std::u8string u8(const std::string &text)
 // ---- The page's buttons: a MenuText (43C860/43C980) on a host copy of the
 // multiplayer page's descriptor 488168, with rows in the style of the Options
 // rows (box style 1, no sprites) whose texts are host text slots 4..15.
-constexpr W descriptor_words = 11, rows_offset = 0x40, row_capacity = 8;
+constexpr W descriptor_words = 11, rows_offset = 0x40, row_capacity = 9;
 constexpr W child_word = 0x14, layout_word = 0x18, name_page_word = 0x1c, shown_word = 0x20, kick_word = 0x24,
             page_bytes = 0x28;
 constexpr W mode_id = 100, ready_id = 101, name_id = 102, player_id = 200, disabled_id = 0xffffffffu;
@@ -177,6 +177,8 @@ void sync_buttons(FrontendState &f, W page, SourceNavigationPageServices &pages,
     for (W i = 0; i < descriptor_words; ++i)
         source_word(f, descriptor + i * 4u) = source_word(f, 0x488168u + i * 4u);
     source_word(f, descriptor + 0x24u) = 300; // positive: one fixed width, as the Options rows
+    if (list.size() > 6)
+        source_word(f, descriptor + 0x14u) = std::bit_cast<W>(0.8f); // nine rows fit between the title and the help
     source_word(f, descriptor + 0x28u) = lan_rows();
     child = allocate_frontend_page_object_43d470(page_pool(f), 0xc8);
     for (W offset = 0; offset < 0xc8u; offset += 4u)
@@ -232,13 +234,13 @@ void draw_texts(FrontendState &f, W page, Buffer &buffer)
             return;
         }
         const bool cars = !lan.lobby_open() && lan.car_choice_open();
-        const float first = lan.lobby_open() ? 306.0f : 190.0f;
+        const float first = lan.lobby_open() ? 300.0f : 190.0f, step = players.size() > 4 ? 15.0f : 22.0f;
         for (unsigned i = 0; i < players.size(); ++i)
         {
             const auto &p = players[i];
             const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials) + u8" - " + upper(p.name);
             const bool done = lan.lobby_open() ? p.ready : cars && p.car != 0;
-            text_line(f, buffer, first + 22.0f * float(i), name, !p.present ? grey : done ? green : white);
+            text_line(f, buffer, first + step * float(i), name, !p.present ? grey : done ? green : white);
         }
         if (cars)
             text_line(f, buffer, 140, lan_string(f, 23), white, 1.25f);
@@ -287,22 +289,6 @@ void prepare_lan_multi_rows(FrontendState &f)
     std::copy(join.begin(), join.end(), rows.begin() + 24);
     // rows[32..39] stay zero: the terminator row (text 0).
     source_word(f, 0x488168u + 0x28u) = FrontendSourceStorage::host_multi_rows_base;
-}
-std::uint32_t lan_player_slot(unsigned row, unsigned local_row, std::uint32_t local_slot) noexcept
-{
-    if (row == local_row)
-        return local_slot;
-    // The other players take the physical slots 1..4 this PC's player does not use, in row order.
-    std::uint32_t slot = 0;
-    for (unsigned r = 0; r <= row; ++r)
-    {
-        if (r == local_row)
-            continue;
-        do
-            ++slot;
-        while (slot == local_slot);
-    }
-    return slot;
 }
 std::uint32_t create_frontend_lan_wait_page(FrontendState &f, W key, SourceNavigationPageServices &pages,
                                            SourceMainPageServices &calls)
@@ -368,7 +354,7 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
         sync_buttons(f, page, pages, calls);
         Buffer buffer;
         draw_texts(f, page, buffer);
-        text_line(f, buffer, 385, lan_string(f, 7), red);
+        text_line(f, buffer, 396, lan_string(f, 7), red);
         [[fallthrough]];
     }
     case 2:

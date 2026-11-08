@@ -1,11 +1,18 @@
 #pragma once
-// NEW (not in the 2001 game): LAN races for two to four PCs by input lockstep.
+// NEW (not in the 2001 game): LAN races for two to six PCs by input lockstep.
 // Every PC runs the whole race; only each player's controls travel, one record
 // per simulation step, applied Session::input_delay steps later on every PC.
 // The host PC keeps a lobby (names, READY, QUICK RACE or TOURNAMENT); once all
 // are ready it chooses track and cars and sends the roster and the random seed;
 // all start the race from the same step counter. The joining PCs talk only to
-// the host, which passes every player's controls on to the others.
+// the host, which decides every row's controls for every step and sends them
+// to every joined PC, its own row included. A joined PC applies its own
+// controls at once; the host replaces them only for a PC that is away (an
+// iPhone app in the background, which tells the host, or a PC silent or far
+// behind): its car gets no-driving controls and the others race on. Back, that
+// PC receives the steps it missed, runs them faster than real time and
+// applies the host's decision for its own row too, until the host takes its
+// controls again.
 // Plain UDP on one port; the joining PC lists the hosts that answer a
 // broadcast and the player picks one. Owner thread only.
 #include <array>
@@ -18,7 +25,7 @@
 namespace sgn::lan
 {
 inline constexpr std::uint16_t port = 27315;
-inline constexpr unsigned max_players = 4;
+inline constexpr unsigned max_players = 6; // the six cars of a race
 // The frontend modes a LAN game can run (5E3790).
 inline constexpr std::uint8_t quick_race = 6, tournament = 7;
 // One step of one player's controls: VehicleInput (10 bytes), control kind,
@@ -67,7 +74,7 @@ struct RaceSetup
 class Session
 {
   public:
-    static constexpr std::uint32_t input_delay = 3;
+    static constexpr std::uint32_t input_delay = 4;
     static constexpr std::uint32_t start_tick = 1000; // agreed simulation_tick at the first race step
 
     void start_host();
@@ -229,9 +236,21 @@ class Session
     {
         latest_local_ = input;
     }
-    // True when every other row's controls for next_tick() are here (a row
-    // whose player left counts as here: its car gets no controls).
-    bool ready() const noexcept;
+    // True when every row's controls for next_tick() are decided. On the host
+    // a row whose player left, went silent or fell far behind is decided here
+    // (no driving controls); a joined PC waits for the host's decision.
+    bool ready();
+    // Joined PC: the host is several steps ahead; run extra steps when ready().
+    bool behind() const noexcept;
+    // An iPhone app going to the background (iOS suspends it): a joined PC
+    // tells the host at once, so the others do not wait for it, and sends no
+    // controls until it is in the foreground again.
+    void set_background(bool background);
+    // Joined PC: it applies the host's decision for its own row (it was away).
+    bool following_host() const noexcept
+    {
+        return own_from_ > tick_;
+    }
     // Controls of every row for next_tick(); queues and sends the local
     // controls for next_tick()+input_delay, then advances the step.
     std::array<TickInput, max_players> consume();
@@ -259,6 +278,10 @@ class Session
         unsigned size{};
         double last_heard{};
         std::optional<RaceSetup> publishing; // sent until it answers with that race's controls
+        std::uint32_t next{};  // the first step of the running race it has not run (0: still loading)
+        bool away{};           // the race goes on without its controls until they arrive in time
+        std::uint32_t floor{}; // away: its controls up to this step (tick+1) were sent, wait for them
+        std::uint32_t own_from{}; // the host takes its own controls from this step (UINT32_MAX: away)
     };
     void open(std::uint16_t bind_port);
     void send_to(const std::uint8_t *data, std::size_t size, const void *address, unsigned address_size);
@@ -270,14 +293,25 @@ class Session
     void drop_player(unsigned index, const char *why);
     void lose_host(const char *why);
     void compare_hash(unsigned row, std::uint32_t tick, std::uint64_t hash);
-    double silence_limit() const noexcept;
+    bool decided(unsigned row, std::uint32_t tick) const noexcept;
+    TickInput &slot(unsigned row, std::uint32_t tick) noexcept;
+    void decide(unsigned row, std::uint32_t tick, const TickInput &input) noexcept;
+    bool away(unsigned row);
+    double silence_limit(bool peer_running) const noexcept;
     static double now();
 
     Role role_{Role::none};
     std::intptr_t socket_{-1};
-    bool connected_{}, cancelled_{};
+    std::uint16_t bound_port_{};
+    bool connected_{}, cancelled_{}, background_{};
+    // Joined PC: the first step for which it applies its own controls; before
+    // it (after being away) it applies the host's decision for its row too.
+    std::uint32_t own_from_{};
+    std::uint32_t host_seen_tick_{};
+    bool await_away_ack_{}; // it told the host it was away: wait until the host says so
+    void went_away();
     std::string local_address_;
-    double last_hello_{}, last_lobby_{}, last_send_{}, join_started_{}, host_heard_{};
+    double last_hello_{}, last_lobby_{}, last_send_{}, join_started_{}, host_heard_{}, last_poll_{};
 
     // client
     std::vector<HostEntry> hosts_;
@@ -311,10 +345,17 @@ class Session
     std::array<bool, max_players> ended_{};
     TickInput latest_local_{};
     std::array<TickInput, max_players> last_{};
-    static constexpr std::size_t ring = 256;
-    std::array<std::array<TickInput, ring>, max_players> inputs_{};
-    std::array<std::array<std::uint32_t, ring>, max_players> input_tick_{}; // tick+1 in the slot, 0 = empty
-    std::array<std::uint32_t, max_players> newest_{};                       // newest tick+1 known per row
+    // Every row's decided controls, kept long enough for a PC that was away a
+    // minute (see peer_silence_seconds) to run the steps it missed.
+    static constexpr std::size_t ring = 4096;
+    std::vector<TickInput> inputs_ = std::vector<TickInput>(max_players * ring);
+    std::vector<std::uint32_t> input_tick_ = std::vector<std::uint32_t>(max_players * ring); // tick+1, 0 = empty
+    std::array<std::uint32_t, max_players> newest_{};                                         // newest tick+1 per row
+    // Joined PC: this player's controls on their way to the host.
+    static constexpr std::size_t outgoing_ring = 64;
+    std::array<TickInput, outgoing_ring> outgoing_{};
+    std::array<std::uint32_t, outgoing_ring> outgoing_tick_{};
+    std::uint32_t outgoing_newest_{};
     std::uint32_t inputs_race_{};
     std::array<std::uint64_t, 64> local_hash_{};
     std::array<std::uint32_t, 64> local_hash_tick_{};

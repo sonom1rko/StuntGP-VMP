@@ -15,7 +15,7 @@ namespace
 {
 void check_current(const CameraFrameWorld &world)
 {
-    if (world.controls.current >= 4)
+    if (world.controls.current >= contact::player::controller_capacity)
         throw FormatError("camera frame controller outside four slots");
 }
 void publish(CameraFrameWorld &world, const CameraState &camera)
@@ -113,7 +113,7 @@ void camera_frame_before_world(CameraFrameWorld &world, CameraMountedAudit *audi
     const auto &unit = world.gravity.unit;
     const CameraVector gravity{unit.x, unit.y, unit.z, unit.w};
     // 405218 publishes each current controller before its exact-one active gate.
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < world.controls.count; ++i)
     {
         world.controls.current = i;
         auto &c = world.controls.controllers[i];

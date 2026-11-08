@@ -107,7 +107,7 @@ target_sources(source_application_literals PRIVATE src/source_script_path_format
   src/source_crt_os_error.cpp src/source_crt_os_error_table.cpp)
 target_sources(source_boot_config PRIVATE src/source_archive_release.cpp)
 # source_input.cmake also holds the Win32 keyboard/DirectInput libraries; only its storage is portable.
-add_library(source_input_storage STATIC src/source_input_storage.cpp)
+add_library(source_input_storage STATIC src/source_input_storage.cpp src/host_controls.cpp)
 target_link_libraries(source_input_storage PUBLIC project_options)
 target_link_libraries(race_session PUBLIC source_input_storage)
 # No Win32 window on this host yet (Fase 3.5): it refuses explicitly. WinMM timer periods have a

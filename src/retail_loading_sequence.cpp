@@ -10,7 +10,7 @@ void set_fades(LoadingPresentationUpdateWorld world, std::uint32_t hold, std::ui
 {
     // 442A40 loop in its445940 rate1 caller domain. The current pointer is
     // published even for an inactive controller, and remains on controller3.
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < world.controls.count; ++i)
     {
         world.controls.current = i;
         if (world.controls.controllers[i].active == 1)
@@ -31,8 +31,8 @@ void run_loading_sequence_445940(LoadingSequenceWorld world, std::uint32_t frame
         throw FormatError("loading sequence requires an initialized source clock");
     world.loading_fade = 1;
     set_light_gamma(world.gamma, 1.0f, world.gamma_device);
-    for (auto &controller : world.update.controls.controllers)
-        controller.active = 1;
+    for (unsigned i = 0; i < world.update.controls.count; ++i) // NEW (LAN): the controllers in use
+        world.update.controls.controllers[i].active = 1;
     world.update.controls.current = 0;
     set_fades(world.update, initial_hold, initial_hold, initial_hold, 100, 0);
     for (auto remaining = frames + 2u; remaining != 0; --remaining)

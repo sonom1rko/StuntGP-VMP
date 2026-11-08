@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "sgn/source_cold_camera_initialization.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/retail_camera_vehicle.hpp"
@@ -34,7 +35,10 @@ void copy_primary_controller_4025fb(RaceSessionState &w, unsigned i)
 }
 void initialize_other_controllers_4025d0(RaceSessionState &w)
 {
-    for (unsigned i = 1; i < 4; ++i)
+    // NEW (LAN, six players): controllers 4 and 5 for players 5 and 6.
+    const auto extra = w.split_setting == 4 ? std::min(w.frontend_launch.extra_players, 2u) : 0u;
+    w.controls.count = 4u + extra;
+    for (unsigned i = 1; i < w.controls.count; ++i)
     {
         w.controls.current = i; // 4025F5, before actual primary copy
         copy_primary_controller_4025fb(w, i);
@@ -74,6 +78,9 @@ void initialize_other_controllers_4025d0(RaceSessionState &w)
             w.controls.controllers[2].active = 1;
         if (split == 4 && w.vehicles.race[3].active == 1)
             w.controls.controllers[3].active = 1;
+        for (unsigned i = 4; i < w.controls.count; ++i)
+            if (w.vehicles.race[i].active == 1)
+                w.controls.controllers[i].active = 1;
     }
     contact::player::restore_primary(w.controls); // 4026D3/40266E/4026B6 ->402580
 }

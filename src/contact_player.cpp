@@ -5,7 +5,7 @@ namespace sgn::retail::contact::player
 {
 std::optional<unsigned> find_controller(const Controls &controls, VehicleId vehicle)
 {
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < controls.count; ++i)
         if (controls.controllers[i].active == 1 && controls.controllers[i].vehicle == vehicle)
             return i;
     return std::nullopt;

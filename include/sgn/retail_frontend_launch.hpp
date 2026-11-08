@@ -13,7 +13,14 @@ struct FrontendLaunchState
 {
     std::uint32_t setting_60d744{}, track_index{}, prepared{}, catalog_count{}; // 60D744/748,60DF6C/90
     std::array<FrontendInputBinding, 4> input_bindings{};
+    // NEW (LAN, six players): the players beyond four (0..2) and their cars;
+    // they have controllers 4 and 5 and no physical input (their controls come
+    // from the network).
+    std::uint32_t extra_players{};
+    std::array<std::uint32_t, 2> extra_selected_vehicles{};
 };
+// NEW (LAN): a roster row's physical input for a player on another PC (none).
+inline constexpr std::uint32_t network_player_slot = 0xffu;
 struct FrontendLaunchWorld
 {
     FrontendSourceStorage &frontend;

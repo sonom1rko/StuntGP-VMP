@@ -3,6 +3,7 @@
 #include "sgn/retail_frontend_clip.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/host_graphics_page.hpp"
+#include "sgn/host_controls_page.hpp"
 #include "sgn/bit_reinterpret.hpp"
 #include "sgn/frontend_page_words.hpp"
 #include <bit>
@@ -65,7 +66,8 @@ void draw_frontend_menu_text_event3(FrontendState &f, W child, W count, W descri
                                          style,     scale,    flags,
                                          dw(0x24),  alpha};
             // NEW HOST (R23): host GRAPHICS row texts use the same439040 box.
-            if (!draw_host_menu_text_438ff0_r23(f, dw(0), dw(0x18), text))
+            if (!draw_host_menu_text_438ff0_r23(f, dw(0), dw(0x18), text) &&
+                !draw_host_controls_text(f, dw(0), dw(0x18), text)) // NEW: CONTROLS page texts
                 draw_frontend_text_438ff0(f, dw(0), dw(0x18), text, calls);
             y = store(double(as_float(spacing)) + double(as_float(y)));
             ++index;
@@ -79,7 +81,8 @@ void draw_frontend_menu_text_event3(FrontendState &f, W child, W count, W descri
         const auto description = f.source.source_word(dw(0x28) + selected * 32u + 0x10u);
         const std::array<W, 11> help{
             0x43a00000u, 0x43d20000u, description, 0x3fa00000u, 0xffffffffu, 4, 0, 0x3f800000u, 0x41, 0xfffffe70u, 0};
-        if (description != 0 && !draw_host_menu_text_438ff0_r23(f, 2, 4, help)) // NEW HOST (R23) help lines
+        if (description != 0 && !draw_host_menu_text_438ff0_r23(f, 2, 4, help) && // NEW HOST (R23) help lines
+            !draw_host_controls_text(f, 2, 4, help))                              // NEW: CONTROLS help lines
             draw_frontend_text_438ff0(f, 2, 4, help, calls);
     }
     const auto sprite_x = store(150.0 - double(as_float(page_word(f, child, 0xc0))) * 320.0);

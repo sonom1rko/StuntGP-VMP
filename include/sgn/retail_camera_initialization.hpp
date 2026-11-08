@@ -21,8 +21,8 @@ struct CameraPresentationState
 struct CameraInitializationBindings
 {
     contact::player::Controls &controls;
-    std::array<CameraLifecycle, 4> &lifecycle;
-    std::array<CameraPresentationState, 4> &presentation;
+    std::array<CameraLifecycle, contact::player::controller_capacity> &lifecycle;
+    std::array<CameraPresentationState, contact::player::controller_capacity> &presentation;
     CameraBank &bank;
     CameraSessionState &session;
     std::array<CameraVehicle, 6> &observed_vehicles;
@@ -51,8 +51,8 @@ void camera_begin_outer_frame(contact::player::Controls &); // 442815 -> 4023f0,
 // Each mode3 call samples AND advances path state;
 // there is no hidden tick/render policy. Undefined original mode3 output W
 // is not imported: native position/target W are retained, XYZ is qualified.
-void camera_prepare_view(contact::player::Controls &, std::array<CameraLifecycle, 4> &,
-                         std::array<CameraPresentationState, 4> &, CameraSessionState &, const SplineSet &,
+void camera_prepare_view(contact::player::Controls &, std::array<CameraLifecycle, contact::player::controller_capacity> &,
+                         std::array<CameraPresentationState, contact::player::controller_capacity> &, CameraSessionState &, const SplineSet &,
                          CameraPathInput, CameraModeReset, CameraMatrix &shared_model_identity,
                          ViewMatrixArena *arena = nullptr);
 // Borrowed publication of actual frame projection/depth globals, no new storage.
@@ -65,13 +65,13 @@ struct CameraProjectionPublication
 // Source menu path: no track/spline owner is needed outside mode3. Publishes
 // 44F4C0 first, then rejects unresolved mode3 at its actual428800 boundary.
 // Uses the same recovered view implementation and the supplied actual arena.
-void camera_prepare_view_non_path(contact::player::Controls &, std::array<CameraLifecycle, 4> &,
-                                  std::array<CameraPresentationState, 4> &, CameraSessionState &,
+void camera_prepare_view_non_path(contact::player::Controls &, std::array<CameraLifecycle, contact::player::controller_capacity> &,
+                                  std::array<CameraPresentationState, contact::player::controller_capacity> &, CameraSessionState &,
                                   CameraMatrix &shared_model_identity, ViewMatrixArena &, CameraProjectionPublication);
 // Actual428800 zero-count path, borrowing the existing624498 owner. The count
 // is read only after44F4C0 and only for mode3. Nonzero requires a real table walk.
-void camera_prepare_view_source_zero_splines(contact::player::Controls &, std::array<CameraLifecycle, 4> &,
-                                             std::array<CameraPresentationState, 4> &, CameraSessionState &,
+void camera_prepare_view_source_zero_splines(contact::player::Controls &, std::array<CameraLifecycle, contact::player::controller_capacity> &,
+                                             std::array<CameraPresentationState, contact::player::controller_capacity> &, CameraSessionState &,
                                              CameraMatrix &shared_model_identity, ViewMatrixArena &,
                                              CameraProjectionPublication, const std::uint32_t &source_spline_count,
                                              CameraModeReset);

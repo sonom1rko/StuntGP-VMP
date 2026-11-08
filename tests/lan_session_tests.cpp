@@ -202,7 +202,7 @@ try
     check(pump(all, [&] { return host.desyncs() + a.desyncs() > 0; }, 1000), "desync reported");
 
     // A joined PC leaves in the race: nobody waits for it, its car gets no
-    // driving controls, the others go on.
+    // driving controls (after the steps it had already sent), the others go on.
     b.stop();
     check(pump({&host, &a}, [&] { return host.row_ended(2) && a.row_ended(2); }), "a player left: row ended everywhere");
     check(!host.players()[2].present && host.players().size() == 3, "the row stays, without its player");
@@ -213,7 +213,9 @@ try
         a.set_latest_local(controls(1, steps + t + Session::input_delay));
         const auto h = host.consume(), c = a.consume();
         check(h == c, "the others still agree");
-        check(std::all_of(h[2].bytes.begin(), h[2].bytes.begin() + 10, [](auto v) { return v == 0; }),
+        check(t < Session::input_delay ? h[2] == controls(2, steps + t)
+                                       : std::all_of(h[2].bytes.begin(), h[2].bytes.begin() + 10,
+                                                     [](auto v) { return v == 0; }),
               "the car of a player who left gets no driving controls");
     }
 
@@ -225,6 +227,184 @@ try
     a.acknowledge_host_left();
     check(!a.host_left(), "the error is acknowledged");
     a.stop();
+
+    // A joined PC stops running in the race (an iPhone app in the background):
+    // the host and the other joined PC race on without waiting, its car gets
+    // no driving controls; back, it receives the steps it missed, runs them
+    // faster than real time and drives again. Every PC sees the same controls.
+    // First silent (the host notices after a moment), then telling the host
+    // (an iPhone app going to the background): the others do not stop at all.
+    for (const bool notice : {false, true})
+    {
+        Session h, x, y;
+        const std::vector<Session *> three{&h, &x, &y};
+        h.start_host();
+        x.start_client();
+        y.start_client();
+        check(pump(three, [&] { return !x.hosts().empty() && !y.hosts().empty(); }), "away: discovery");
+        x.join(0);
+        check(pump(three, [&] { return x.connected(); }), "away: first PC joined");
+        y.join(0);
+        check(pump(three, [&] { return y.connected() && h.players().size() == 3; }), "away: second PC joined");
+        h.close_lobby();
+        std::array<std::uint8_t, roster_bytes> roster{};
+        const auto id = h.host_publish_race(quick_race, roster, 7);
+        check(pump(three, [&] { return x.race_pending() && y.race_pending(); }), "away: race published");
+        const std::array<unsigned, max_players> cars{0, 1, 2};
+        h.begin_race(id, 7, 0, 3, cars);
+        x.begin_race(id, 7, x.take_race().row, 3, cars);
+        y.begin_race(id, 7, y.take_race().row, 3, cars);
+        constexpr std::uint32_t steps = 3000, leaves = 200;
+        constexpr auto gone = std::chrono::milliseconds(1500);
+        std::array<std::vector<std::array<TickInput, max_players>>, 3> seen3;
+        for (auto &v : seen3)
+            v.resize(steps);
+        std::array<Session *, 3> pcs{&h, &x, &y};
+        std::array<std::uint32_t, 3> done3{};
+        const auto start3 = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point left{};
+        bool was_behind = false, resumed = false;
+        std::uint32_t host_at_leave = 0, host_steps_250ms = 0;
+        while (*std::min_element(done3.begin(), done3.end()) < steps)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - start3 > std::chrono::seconds(40))
+                throw std::runtime_error("away: stalled at " + std::to_string(done3[0]) + " " +
+                                         std::to_string(done3[1]) + " " + std::to_string(done3[2]));
+            if (done3[2] == leaves && left == std::chrono::steady_clock::time_point{})
+            {
+                left = now;
+                host_at_leave = done3[0];
+                if (notice)
+                    y.set_background(true);
+            }
+            const bool y_suspended = left != std::chrono::steady_clock::time_point{} && now - left < gone;
+            if (notice && !y_suspended && left != std::chrono::steady_clock::time_point{} && !resumed)
+            {
+                resumed = true;
+                y.set_background(false);
+            }
+            if (left != std::chrono::steady_clock::time_point{} && now - left < std::chrono::milliseconds(250))
+                host_steps_250ms = done3[0] - host_at_leave;
+            // About one step per millisecond (real time); y catches up as fast as it can.
+            const auto due = std::uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - start3).count());
+            for (unsigned p = 0; p < 3; ++p)
+            {
+                if (p == 2 && y_suspended)
+                    continue;
+                auto &s = *pcs[p];
+                s.poll();
+                was_behind = was_behind || (p == 2 && s.behind());
+                while (done3[p] < steps && (done3[p] < due || (p == 2 && s.behind())) && s.ready())
+                {
+                    s.set_latest_local(controls(p, done3[p] + Session::input_delay));
+                    seen3[p][done3[p]] = s.consume();
+                    ++done3[p];
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        for (std::uint32_t t = 0; t < steps; ++t)
+            check(seen3[1][t] == seen3[0][t] && seen3[2][t] == seen3[0][t],
+                  "away: every PC sees the same controls at step " + std::to_string(t));
+        unsigned neutral = 0;
+        for (std::uint32_t t = leaves + Session::input_delay; t < steps; ++t)
+            if (std::all_of(seen3[0][t][2].bytes.begin(), seen3[0][t][2].bytes.begin() + 10,
+                            [](auto v) { return v == 0; }))
+                ++neutral;
+        check(neutral > 500, "away: the race went on without the PC's controls (" + std::to_string(neutral) + ")");
+        check(was_behind, "away: back, the PC knew it was behind");
+        check(seen3[0][steps - 1][2] == controls(2, steps - 1) && seen3[0][steps - 1][1] == controls(1, steps - 1),
+              "away: caught up, it drives again");
+        check(h.players()[2].present, "away: the PC kept its seat");
+        if (notice)
+            check(host_steps_250ms > 150, "away: told, the host does not wait (" + std::to_string(host_steps_250ms) +
+                                              " steps in 250 ms)");
+        for (auto *s : pcs)
+            s->stop();
+    }
+
+    // Six PCs: a full game is not listed; six rows race in lockstep.
+    {
+        std::array<Session, 6> pc;
+        std::vector<Session *> six;
+        for (auto &p : pc)
+            six.push_back(&p);
+        pc[0].start_host();
+        for (unsigned i = 1; i < 6; ++i)
+            pc[i].start_client();
+        check(pump(six, [&] {
+            for (unsigned i = 1; i < 6; ++i)
+                if (pc[i].hosts().empty())
+                    return false;
+            return true;
+        }), "five PCs list the host");
+        for (unsigned i = 1; i < 6; ++i)
+        {
+            pc[i].join(0);
+            check(pump(six, [&] { return pc[i].connected(); }), "PC " + std::to_string(i) + " joined");
+        }
+        check(pc[0].players().size() == 6, "six players");
+        {
+            Session seventh;
+            seventh.start_client();
+            auto with7 = six;
+            with7.push_back(&seventh);
+            check(!pump(with7, [&] { return !seventh.hosts().empty(); }, 1200), "a full game is not listed");
+            seventh.stop();
+        }
+        for (auto &p : pc)
+            p.set_ready(true);
+        check(pump(six, [&] { return pc[0].all_ready(); }), "six ready");
+        pc[0].close_lobby();
+        std::array<std::uint8_t, roster_bytes> roster{};
+        const auto id = pc[0].host_publish_race(quick_race, roster, 99);
+        check(pump(six, [&] {
+            for (unsigned i = 1; i < 6; ++i)
+                if (!pc[i].race_pending())
+                    return false;
+            return true;
+        }), "race reaches five PCs");
+        std::array<unsigned, max_players> cars{0, 1, 2, 3, 4, 5};
+        pc[0].begin_race(id, 99, 0, 6, cars);
+        for (unsigned i = 1; i < 6; ++i)
+        {
+            const auto setup = pc[i].take_race();
+            check(setup.row == i && setup.players == 6, "row of PC " + std::to_string(i));
+            pc[i].begin_race(id, 99, setup.row, 6, cars);
+        }
+        constexpr std::uint32_t steps = 300;
+        std::array<std::vector<std::array<TickInput, max_players>>, 6> seen6;
+        for (auto &v : seen6)
+            v.resize(steps);
+        std::array<std::uint32_t, 6> done6{};
+        std::uint32_t loop6 = 0;
+        const auto start6 = std::chrono::steady_clock::now();
+        while (*std::min_element(done6.begin(), done6.end()) < steps)
+        {
+            if (std::chrono::steady_clock::now() - start6 > std::chrono::seconds(40))
+                throw std::runtime_error("six-PC lockstep stalled");
+            for (auto &p : pc)
+                p.poll();
+            ++loop6;
+            for (unsigned i = 0; i < 6; ++i)
+            {
+                if (done6[i] >= steps || loop6 % (i % 3 + 1) != 0 || !pc[i].ready())
+                    continue;
+                pc[i].set_latest_local(controls(i, done6[i] + Session::input_delay));
+                seen6[i][done6[i]] = pc[i].consume();
+                ++done6[i];
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        for (std::uint32_t t = 0; t < steps; ++t)
+            for (unsigned i = 1; i < 6; ++i)
+                check(seen6[i][t] == seen6[0][t], "six PCs see the same controls");
+        for (unsigned row = 0; row < 6; ++row)
+            check(seen6[0][steps - 1][row] == controls(row, steps - 1), "every row's own controls");
+        for (auto &p : pc)
+            p.stop();
+    }
     std::cout << "{\"passed\":true,\"checks\":" << checks << "}\n";
     return 0;
 }

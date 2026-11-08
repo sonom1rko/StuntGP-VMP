@@ -1,4 +1,5 @@
 #pragma once
+#include "sgn/contact_player_capacity.hpp"
 // NEW, read-only host diagnostics. Never calls source update/preparation code.
 #include "sgn/retail_race_hud.hpp"
 #include "sgn/retail_viewport.hpp"
@@ -30,8 +31,8 @@ struct HudObservation
 };
 inline HudObservation observe_hud(std::uint64_t source_tick, std::uint32_t frame_pause, std::uint32_t game_mode,
                                   std::uint32_t split_setting, const retail::contact::player::Controls &controls,
-                                  std::span<const retail::ControllerHudCountdown, 4> countdown,
-                                  std::span<const retail::RaceHudLayout, 4> layouts, unsigned selected_hud,
+                                  std::span<const retail::ControllerHudCountdown, contact::player::controller_capacity> countdown,
+                                  std::span<const retail::RaceHudLayout, contact::player::controller_capacity> layouts, unsigned selected_hud,
                                   retail::RaceHudMargins margins, std::span<const retail::VehicleState, 6> physics,
                                   std::span<const retail::VehicleRaceState, 6> race,
                                   const retail::ViewportState &viewport) noexcept

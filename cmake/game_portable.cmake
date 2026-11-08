@@ -10,6 +10,7 @@ add_executable(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.c
   src/gpu_world_unavailable.cpp
   src/host_graphics_menu_model.cpp
   src/host_graphics_page.cpp
+  src/host_controls_page.cpp
   src/host_graphics_settings.cpp
   src/host_menu_arrow.cpp
   src/host_presentation_presenter.cpp
@@ -557,13 +558,27 @@ set(sgn_game_libraries
   vehicle_trails
   world_model_draw
 )
+if(SGN_IOS)
+  # NEW, iOS port: Metal only, and an iOS app bundle (tools/porting/build_ios.sh adds the data).
+  list(REMOVE_ITEM sgn_game_libraries sgn_render_vulkan)
+  set(SGN_IOS_BUNDLE_ID "org.stuntgp.port" CACHE STRING "iOS bundle identifier")
+  configure_file(tools/porting/ios/Info.plist.in ${CMAKE_CURRENT_BINARY_DIR}/ios/Info.plist)
+  set_target_properties(StuntGP PROPERTIES MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_BINARY_DIR}/ios/Info.plist)
+  target_link_libraries(StuntGP PRIVATE "-framework UIKit" "-framework GameController" "-framework AVFoundation"
+    "-framework CoreHaptics")
+endif()
 if(APPLE)
   target_link_libraries(StuntGP PRIVATE project_options ${sgn_game_libraries})
 else()
   target_link_libraries(StuntGP PRIVATE project_options -Wl,--start-group ${sgn_game_libraries} -Wl,--end-group)
 endif()
 # Discord Rich Presence: an empty id leaves it out at run time.
-set(SGN_DISCORD_CLIENT_ID "1567966717899178024" CACHE STRING "Discord application id for Rich Presence")
+if(SGN_IOS)
+  set(SGN_DISCORD_CLIENT_ID "" CACHE STRING "Discord application id for Rich Presence") # no Discord app on iOS
+else()
+  set(SGN_DISCORD_CLIENT_ID "1567966717899178024" CACHE STRING "Discord application id for Rich Presence")
+endif()
 add_library(sgn_discord_presence STATIC src/platform/discord_presence.cpp)
 target_link_libraries(sgn_discord_presence PUBLIC project_options Threads::Threads)
 target_link_libraries(StuntGP PRIVATE sgn_discord_presence)

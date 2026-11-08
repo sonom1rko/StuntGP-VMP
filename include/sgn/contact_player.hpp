@@ -1,5 +1,6 @@
 #pragma once
 #include "sgn/assets.hpp"
+#include "sgn/contact_player_capacity.hpp"
 #include "sgn/retail_camera.hpp"
 #include <array>
 #include <cstdint>
@@ -30,8 +31,9 @@ struct Controller
 };
 struct Controls
 {
-    std::array<Controller, 4> controllers{};
+    std::array<Controller, controller_capacity> controllers{};
     unsigned current{};
+    unsigned count{4};
 };
 std::optional<unsigned> find_controller(const Controls &, VehicleId); // 00402590 / 00442C50
 void restore_primary(Controls &) noexcept;                            // 00402580

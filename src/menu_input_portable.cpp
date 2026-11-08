@@ -5,6 +5,9 @@
 #include "sgn/platform/sdl3_runtime.hpp"
 #include "sgn/window_input_owner.hpp"
 #include <SDL3/SDL.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <functional>
 #include <optional>
 #include <thread>
@@ -79,6 +82,28 @@ std::uint32_t Win32MenuDirectInputStartup::initialize_4249b0()
 const MenuDirectInputRegistry &Win32MenuDirectInputStartup::registry_for_acquisition() const
 {
     require(impl_->entered && !impl_->closed, "DirectInput acquisition requested outside the initialized source lifetime");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // NEW, iOS port: GameController connects controllers a moment after launch, after the
+    // startup enumeration (4249E0); the ones that arrive later get the records it gives at startup.
+    if (auto &s = *impl_; s.devices)
+    {
+        static unsigned frames = 0;
+        if (frames++ % 30 == 0)
+        {
+            const auto before = s.devices->registry().device_count;
+            if (s.devices->add_new_joysticks() != 0)
+                for (std::uint32_t index = before; index < s.devices->registry().device_count &&
+                                                   index + 1u < s.raw.upstream.size();
+                     ++index)
+                {
+                    auto &output = s.raw.upstream[index + 1u].words;
+                    output[0] = 1u;
+                    output[1] = joystick_kind;
+                    output[2] = 0u;
+                }
+        }
+    }
+#endif
     return impl_->devices ? impl_->devices->registry() : impl_->empty;
 }
 const MenuDirectInputStartupState &Win32MenuDirectInputStartup::source_state() const noexcept
