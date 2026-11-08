@@ -3,6 +3,8 @@
 #include "sgn/retail_frontend_page_pool.hpp"
 #include "sgn/bit_reinterpret.hpp"
 #include "sgn/frontend_page_words.hpp"
+#include "sgn/lan_activity.hpp"
+#include "sgn/source_lan_menu.hpp"
 #include <bit>
 #include <algorithm>
 namespace sgn::retail
@@ -123,16 +125,24 @@ void update_frontend_idle_43f610(FrontendState &f, SourceNavigationPageServices 
     const auto page = source_word(f, 0x5ff3f0);
     if (page)
     {
-        const auto object = frontend_page_object_bytes(std::as_writable_bytes(std::span{f.source.page_pool}), page, 8);
+        const auto object = frontend_page_object_bytes(std::as_writable_bytes(std::span{f.source.page_pool}), page, 20);
         std::uint32_t kind = 0;
         for (unsigned i = 0; i < 4; ++i)
             kind |= std::uint32_t(std::to_integer<std::uint8_t>(object[4 + i])) << (i * 8);
+        // NEW (LAN, requested): the LAN page (list, lobby, waiting) never returns to the title.
+        std::uint32_t event = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            event |= std::uint32_t(std::to_integer<std::uint8_t>(object[16 + i])) << (i * 8);
+        if (event == lan_wait_page_event)
+            kind = 0;
         // Pinned dispatch bytes43F690..43F6AB;1 selects no timeout.
         constexpr std::uint8_t skip[]{0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0,
                                       0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0};
         if (kind - 2u < 28u && !skip[kind - 2u] && as_signed(source_word(f, 0x5ff460)) > 3600)
         {
             calls.feedback_440880(f, 2);
+            if (sgn::lan::session_open)
+                sgn::lan::close_requested = true; // NEW (LAN): leaving the game's pages ends its LAN game
             (void)calls.select_page_43ef10(f, 1, 1);
             [[maybe_unused]] const auto prior = source_word(f, 0x5ff464);
             source_word(f, 0x5ff460) = 0;

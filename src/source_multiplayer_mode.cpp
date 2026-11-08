@@ -11,7 +11,9 @@
 #include "sgn/race_session.hpp"
 #include "sgn/race_session_platform.hpp"
 #include "sgn/race_session_scene.hpp"
+#include <algorithm>
 #include <bit>
+#include <functional>
 
 namespace sgn::retail
 {
@@ -124,6 +126,87 @@ std::array<unsigned, lan::max_players> lan_vehicles(FrontendState &f, W kind, W 
         vehicles[i] = kind == lan::tournament ? read(f, 0x61c20cu + i * 0x20u) - 1u : read(f, 0x61c010u + i * 12u) - 1u;
     return vehicles;
 }
+// NEW (player names, requested): the arcade initials replace "PLAYER N" in
+// the race (selection names, 43AA50 / tournament roster +08) and standings.
+constexpr W name_states = 0x40; // two NEW states of each mode: ask, then take
+void clear_names(FrontendState &f)
+{
+    for (auto &name : f.source.multiplayer_names)
+        name.fill(0);
+    f.source.multiplayer_names_asked = false;
+}
+void names_from_lobby(FrontendState &f)
+{
+    const auto &players = lan::session().players();
+    for (W i = 0; i < f.source.multiplayer_names.size(); ++i)
+    {
+        auto &name = f.source.multiplayer_names[i];
+        name.fill(0);
+        if (i < players.size())
+            std::copy_n(players[i].initials.begin(), std::min<std::size_t>(players[i].initials.size(), 3), name.begin());
+    }
+}
+// After 43AA50: the named players' selection names.
+void names_to_quick_race(FrontendState &f, W players)
+{
+    auto &world = f.world();
+    for (W i = 0; i < players && i < 4u; ++i)
+    {
+        const auto &name = f.source.multiplayer_names[i];
+        const auto grid = read(f, 0x61c010u + i * 12u) - 1u;
+        if (name[0] == 0 || grid >= world.selection.size())
+            continue;
+        auto &selected = world.selection[grid].name;
+        selected.fill(0);
+        std::copy_n(name.begin(), std::min(name.size(), selected.size() - 1), selected.begin());
+    }
+}
+// Before 43AC00: the named players' tournament rows (+08, at most 7 bytes and NUL before +10).
+void names_to_tournament(FrontendState &f, W players)
+{
+    for (W i = 0; i < players && i < 4u; ++i)
+    {
+        const auto &name = f.source.multiplayer_names[i];
+        if (name[0] == 0)
+            continue;
+        const auto row = f.source.source_bytes(0x61c210u + i * 0x20u, 8);
+        std::fill(row.begin(), row.end(), std::uint8_t{0});
+        for (W k = 0; k < 7 && name[k] != 0; ++k)
+            row[k] = static_cast<std::uint8_t>(name[k]);
+    }
+}
+// The local game's arcade names (page 9, as the championship's 44B5E0 case 1),
+// each player with its own controller (5FF4A0); ESC keeps "PLAYER N".
+// Returns true while still asking; `back` is the state to return to.
+bool ask_names(FrontendState &f, W back, const std::function<void(W, W)> &push)
+{
+    const auto state = read(f, 0x5e3794);
+    if (state == name_states + 1u)
+    {
+        const auto player = read(f, 0x5e3798);
+        if (read(f, 0x5e3a30) == 0 && player < 4u)
+        {
+            auto &name = f.source.multiplayer_names[player];
+            name.fill(0);
+            const auto entered = f.source.source_bytes(0x5e3a34u + player * 64u, 4);
+            for (W k = 0; k < 3 && entered[k] != 0; ++k)
+                name[k] = static_cast<char>(entered[k]);
+        }
+        put(f, 0x5e3798, player + 1u);
+    }
+    const auto player = read(f, 0x5e3798);
+    if (player < read(f, 0x5e379c) && player < 4u)
+    {
+        put(f, 0x5ff4a0, read(f, 0x5e3c0c + player * 4u));
+        put(f, 0x5e3794, name_states + 1u);
+        push(8, 9);
+        return true;
+    }
+    put(f, 0x5e3798, 0);
+    f.source.multiplayer_names_asked = true;
+    put(f, 0x5e3794, back);
+    return false;
+}
 // NEW (LAN): the host's players from its lobby, with their physical slots, as
 // the join page (24) leaves them: 5E379C players, 5E3C0C.. slots, 5E3C08 0.
 // False when nobody is left to play with.
@@ -141,6 +224,7 @@ bool lan_host_players(FrontendState &f)
     for (W i = 0; i < players; ++i)
         put(f, 0x5e3c0c + i * 4u, lan_player_slot(i, 0, read(f, 0x5e37a4)));
     put(f, 0x5e3c08, 0);
+    names_from_lobby(f);
     return true;
 }
 // NEW (LAN): send the launched roster and a seed; race in lockstep as row 0.
@@ -206,10 +290,14 @@ void advance_lan_client(FrontendState &f, SourcePageFactoryServices &factory, So
             put(f, roster + i * stride, lan_player_slot(i, setup.row, local));
         put(f, 0x5e379c, players);
         put(f, 0x5fd040, read(f, 0x5fd040) + 1u);
+        names_from_lobby(f); // the roster rows are the lobby's players
         if (tournament)
             prepare_frontend_tournament_race_43ac00(f, 0x61c208, 0x61c2d8);
         else
+        {
             prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
+            names_to_quick_race(f, players);
+        }
         lan.begin_race(setup.race_id, setup.seed, setup.row, players, lan_vehicles(f, setup.kind, players));
         put(f, 0x5e3794, 3);
         push(0, 0x19);
@@ -356,6 +444,7 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
     switch (read(f, 0x5e3794))
     {
     case 0: // 44D11C
+        clear_names(f); // NEW (player names)
         put(f, 0x5e3954, 0);
         put(f, 0x5e3798, 0);
         put(f, 0x5e3958, 0);
@@ -394,6 +483,12 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
             put(f, 0x5e3794, 7);
             return;
         }
+        if (!lan_host && !f.source.multiplayer_names_asked)
+        {
+            put(f, 0x5e3798, 0); // NEW (player names): each player, then back here
+            put(f, 0x5e3794, name_states);
+            return;
+        }
         track_candidates(f);
         random_track_44d4a0(f);
         put(f, 0x5ff4a0, read(f, 0x5e3c0c + read(f, 0x5e3798) * 4u));
@@ -419,6 +514,7 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         put(f, 0x61c03c, read(f, 0x5e39d4));
         put(f, 0x61c040, read(f, 0x5e39d8));
         prepare_frontend_multiplayer_race_43aa50(f, 0x61c008, 0x61c048);
+        names_to_quick_race(f, players); // NEW (player names)
         if (lan_host)
             lan_host_launch(f, lan::quick_race); // NEW (LAN)
         put(f, 0x5e3794, 4);
@@ -458,6 +554,10 @@ void advance_frontend_quick_race_mode_44d100(FrontendState &f, SourcePageFactory
         return;
     case 8: // 44D3E9
         (void)pop_frontend_page_43eef0(f, pages, music);
+        return;
+    case name_states:
+    case name_states + 1u:
+        (void)ask_names(f, 2, push); // NEW (player names)
         return;
     default:
         return;
@@ -565,6 +665,8 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
     switch (read(f, 0x5e3794))
     {
     case 0: // 44DD2C: TournamentSettings20
+        if (!lan_host)
+            clear_names(f); // NEW (player names); a LAN host keeps the lobby's
         put(f, 0x5e3954, 0);
         put(f, 0x5e3798, 0);
         put(f, 0x5e3958, 0);
@@ -605,6 +707,12 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
         if (read(f, 0x5e3c08) != 0)
         {
             put(f, 0x5e3794, 0);
+            return;
+        }
+        if (!lan_host && !f.source.multiplayer_names_asked)
+        {
+            put(f, 0x5e3798, 0); // NEW (player names): each player, then back here
+            put(f, 0x5e3794, name_states);
             return;
         }
         track_candidates(f);
@@ -700,6 +808,7 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
             put(f, entry + 0x18u, 0);
             put(f, entry + 0x1cu, 0);
         }
+        names_to_tournament(f, players); // NEW (player names)
         add_opponents_44e350(f);
         put(f, 0x61c2d0, read(f, 0x5e39d4));
         const auto length = read(f, 0x5df63c);
@@ -747,6 +856,10 @@ void advance_frontend_tournament_mode_44dd10(FrontendState &f, SourcePageFactory
         return;
     case 12: // 44E266
         (void)pop_frontend_page_43eef0(f, pages, music);
+        return;
+    case name_states:
+    case name_states + 1u:
+        (void)ask_names(f, 3, push); // NEW (player names)
         return;
     default:
         return;

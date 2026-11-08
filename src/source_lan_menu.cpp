@@ -8,7 +8,9 @@
 #include "sgn/race_session.hpp"
 #include "sgn/frontend_page_words.hpp"
 #include <bit>
+#include <cstring>
 #include <string>
+#include <vector>
 
 namespace sgn::retail
 {
@@ -23,10 +25,6 @@ std::u8string_view lan_string(FrontendState &f, unsigned index)
 {
     return host_graphics_menu::lan_text(host_graphics_menu::language_for_flag(source_word(f, 0x5e37b8)), index);
 }
-void line(FrontendState &f, W y, std::span<const std::uint8_t> text, W color, float scale = 1.25f)
-{
-    queue_frontend_text_438990(f.source, 12, 0, 0x43a00000, y, 4, text, std::bit_cast<W>(scale), color, 3, 0);
-}
 W at(float y)
 {
     return std::bit_cast<W>(y);
@@ -39,85 +37,175 @@ std::u8string upper(const std::string &text)
     return out;
 }
 constexpr W white = 0xffffffff, soft = 0xffc8c8ff, grey = 0xff9090a0, red = 0xffff8080, green = 0xff80ff80;
-constexpr unsigned visible_hosts = 6;
 using Buffer = std::array<std::uint8_t, 96>;
-void text_line(FrontendState &f, Buffer &buffer, float y, std::u8string_view text, W color, float scale = 1.0f)
+void text_line(FrontendState &f, Buffer &buffer, float y, std::u8string_view text, W color, float scale = 1.0f,
+               float x = 320.0f)
 {
-    line(f, at(y), host_graphics_menu::Latin1Text(buffer).append(text).finish(), color, scale);
+    queue_frontend_text_438990(f.source, 12, 0, std::bit_cast<W>(x), at(y), 4,
+                               host_graphics_menu::Latin1Text(buffer).append(text).finish(), std::bit_cast<W>(scale),
+                               color, 3, 0);
 }
 std::u8string u8(const std::string &text)
 {
     return std::u8string(text.begin(), text.end());
 }
-// The joining PC's list: one row per host that answered, the chosen one marked.
-void draw_host_list(FrontendState &f, W page, Buffer &buffer)
+// ---- The page's buttons: a MenuText (43C860/43C980) on a host copy of the
+// multiplayer page's descriptor 488168, with rows in the style of the Options
+// rows (box style 1, no sprites) whose texts are host text slots 4..15.
+constexpr W descriptor_words = 11, rows_offset = 0x40, row_capacity = 6;
+constexpr W child_word = 0x14, layout_word = 0x18, name_page_word = 0x1c, shown_word = 0x20, page_bytes = 0x24;
+constexpr W mode_id = 100, ready_id = 101, name_id = 102, disabled_id = 0xffffffffu;
+constexpr W first_slot = 4;
+W lan_rows()
+{
+    return FrontendSourceStorage::host_lan_rows_base + rows_offset;
+}
+struct Button
+{
+    W id{};
+    std::u8string label, help;
+    W color{soft};
+};
+void slot_text(FrontendState &f, W slot, std::u8string_view text)
+{
+    const auto bytes = std::span{f.source.host_texts}.subspan(slot * frontend_host_text_bytes, frontend_host_text_bytes);
+    (void)host_graphics_menu::Latin1Text(bytes).append(text).finish();
+}
+// What the page shows now: its buttons, and a layout identity that changes
+// when the MenuText has to be built again (another set or number of rows).
+W buttons(FrontendState &f, std::vector<Button> &out)
 {
     auto &lan = lan::session();
+    const bool host = lan.role() == lan::Role::host;
+    if (host || lan.connected())
+    {
+        if (!lan.lobby_open())
+            return 0x400; // between races: no buttons
+        const auto mode = lan_string(f, lan.game_kind() == lan::tournament ? 12 : 11);
+        out.push_back({host ? mode_id : disabled_id, std::u8string(lan_string(f, 18)) + std::u8string(mode),
+                       std::u8string(lan_string(f, 20))});
+        out.push_back({ready_id, std::u8string(lan_string(f, lan.ready_here() ? 13 : 14)),
+                       std::u8string(lan_string(f, 21)), lan.ready_here() ? green : soft});
+        out.push_back({name_id,
+                       std::u8string(lan_string(f, 19)) + (lan.initials().empty() ? u8"---" : u8(lan.initials())),
+                       std::u8string(lan_string(f, 22))});
+        return 0x300 | (host ? 0x10u : 0u);
+    }
+    if (lan.joining())
+        return 0x200;
     const auto &hosts = lan.hosts();
+    for (W i = 0; i < hosts.size() && i < row_capacity; ++i)
+        out.push_back({i,
+                       upper(hosts[i].name) + u8"   " + u8(std::to_string(hosts[i].players)) + u8"/" +
+                           u8(std::to_string(lan::max_players)),
+                       u8"IP " + u8(hosts[i].address)});
+    return 0x100 | W(out.size());
+}
+void write_buttons(FrontendState &f, const std::vector<Button> &list)
+{
+    const auto rows = lan_rows();
+    for (W k = 0; k < row_capacity + 1u; ++k)
+    {
+        const auto row = rows + k * 32u;
+        if (k >= list.size())
+        {
+            for (W i = 0; i < 8; ++i)
+                source_word(f, row + i * 4u) = 0; // the terminator (text 0)
+            continue;
+        }
+        const auto &b = list[k];
+        slot_text(f, first_slot + 2u * k, b.label);
+        slot_text(f, first_slot + 2u * k + 1u, b.help);
+        const std::array<W, 8> words{b.id, b.color, 0xffffffffu, frontend_host_text_first + first_slot + 2u * k,
+                                     frontend_host_text_first + first_slot + 2u * k + 1u, 1u, 0u, 0u};
+        for (W i = 0; i < 8; ++i)
+            source_word(f, row + i * 4u) = words[i];
+    }
+}
+// Builds the buttons again when the layout changed (keeping the selected row),
+// otherwise only rewrites their texts and colours, which 43C980 reads each frame.
+void sync_buttons(FrontendState &f, W page, SourceNavigationPageServices &pages, SourceMainPageServices &calls)
+{
+    std::vector<Button> list;
+    const auto layout = buttons(f, list);
+    write_buttons(f, list);
+    if (layout == page_word(f, page, layout_word))
+        return;
+    auto child = page_word(f, page, child_word);
+    W selected = 0;
+    if (child != 0)
+    {
+        selected = calls.menu_text_event(f, child, 27, 0);
+        release_frontend_page_object_43d4c0(page_pool(f), child);
+        set_page_word(f, page, child_word, 0);
+    }
+    set_page_word(f, page, layout_word, layout);
+    if (list.empty())
+        return;
+    const auto descriptor = FrontendSourceStorage::host_lan_rows_base;
+    for (W i = 0; i < descriptor_words; ++i)
+        source_word(f, descriptor + i * 4u) = source_word(f, 0x488168u + i * 4u);
+    source_word(f, descriptor + 0x24u) = 300; // positive: one fixed width, as the Options rows
+    source_word(f, descriptor + 0x28u) = lan_rows();
+    child = allocate_frontend_page_object_43d470(page_pool(f), 0xc8);
+    for (W offset = 0; offset < 0xc8u; offset += 4u)
+        set_page_word(f, child, offset, 0);
+    set_page_word(f, child, 12, source_word(f, 0x4794e8));
+    set_page_word(f, child, 16, source_word(f, 0x4794ec));
+    set_page_word(f, child, 4, 41);
+    set_page_word(f, child, 0, 0x488390); // the PE "MenuText" name
+    if (initialize_frontend_menu_text_43c860(f, child, descriptor, pages) == 0)
+        throw FormatError("43C860 rejected the LAN page buttons");
+    set_page_word(f, page, child_word, child);
+    pages.page_event(f, child, 24, 0); // as 454289/454294
+    pages.page_event(f, child, 22, 0);
+    if (selected < list.size() && list[selected].id != disabled_id)
+        select_frontend_menu_text_43c930(f, child, selected, pages);
+    if (page_word(f, page, shown_word) != 0)
+        (void)calls.menu_text_event(f, child, 19, 0); // the page already appeared: the new rows appear too
+}
+// The text around the buttons.
+void draw_texts(FrontendState &f, Buffer &buffer)
+{
+    auto &lan = lan::session();
+    const bool host = lan.role() == lan::Role::host;
+    if (host || lan.connected())
+    {
+        const auto title = host ? upper(lan::Session::machine_name()) + u8"   " + u8(lan.local_address())
+                                : upper(lan.host_name());
+        text_line(f, buffer, 95, title, soft);
+        // The players, under the buttons: green when READY, grey once gone.
+        const auto &players = lan.players();
+        const float first = lan.lobby_open() ? 306.0f : 190.0f;
+        for (unsigned i = 0; i < players.size(); ++i)
+        {
+            const auto &p = players[i];
+            const auto name = p.initials.empty() ? upper(p.name) : u8(p.initials) + u8" - " + upper(p.name);
+            text_line(f, buffer, first + 22.0f * float(i), name,
+                      !p.present ? grey : (lan.lobby_open() && p.ready) ? green : white);
+        }
+        if (!lan.lobby_open())
+            text_line(f, buffer, 140, lan_string(f, 6), white, 1.25f);
+        else if (players.size() < 2)
+            text_line(f, buffer, 125, lan_string(f, 4), white);
+        return;
+    }
     if (lan.joining())
     {
         text_line(f, buffer, 200, lan_string(f, 10), white, 1.25f);
         text_line(f, buffer, 240, upper(lan.host_name()), soft, 1.25f);
         return;
     }
-    text_line(f, buffer, 120, lan_string(f, 5), white, 1.25f);
+    text_line(f, buffer, 100, lan_string(f, 5), white, 1.25f);
+    if (lan.hosts().empty())
+        text_line(f, buffer, 220, lan_string(f, 8), grey);
     if (lan.host_left())
-        text_line(f, buffer, 300, lan_string(f, 17), red);
-    if (hosts.empty())
-    {
-        text_line(f, buffer, 200, lan_string(f, 8), grey);
-        return;
-    }
-    const auto selected = std::min<W>(page_word(f, page, 0x14), W(hosts.size() - 1u));
-    const auto first = selected >= visible_hosts ? selected - visible_hosts + 1u : 0u;
-    for (W i = first; i < hosts.size() && i < first + visible_hosts; ++i)
-    {
-        const auto &h = hosts[i];
-        const auto row = upper(h.name) + u8"   " + u8(h.address) + u8"   " + u8(std::to_string(h.players)) + u8"/" +
-                         u8(std::to_string(lan::max_players));
-        text_line(f, buffer, 170.0f + 28.0f * float(i - first), i == selected ? u8"> " + row + u8" <" : row,
-                  i == selected ? white : grey);
-    }
-    text_line(f, buffer, 350, lan_string(f, 9), soft);
-}
-// The lobby, on the host and on the joined PCs: mode, players and READY.
-void draw_lobby(FrontendState &f, Buffer &buffer)
-{
-    auto &lan = lan::session();
-    const bool host = lan.role() == lan::Role::host;
-    const auto title = host ? upper(lan::Session::machine_name()) + u8"   " + u8(lan.local_address())
-                            : upper(lan.host_name());
-    text_line(f, buffer, 90, title, soft);
-    const auto mode = lan_string(f, lan.game_kind() == lan::tournament ? 12 : 11);
-    text_line(f, buffer, 125, host && lan.lobby_open() ? u8"< " + std::u8string(mode) + u8" >" : std::u8string(mode),
-              white, 1.25f);
-    const auto &players = lan.players();
-    for (unsigned i = 0; i < players.size(); ++i)
-    {
-        const auto &p = players[i];
-        auto row = upper(p.name);
-        if (lan.lobby_open())
-            row += u8"   " + std::u8string(lan_string(f, p.ready ? 13 : 14));
-        if (i == lan.local_index())
-            row = u8"> " + row + u8" <";
-        text_line(f, buffer, 175.0f + 28.0f * float(i), row,
-                  !p.present ? grey : (lan.lobby_open() && p.ready) ? green : white);
-    }
-    if (!lan.lobby_open())
-    {
-        text_line(f, buffer, 300, lan_string(f, 6), white);
-        return;
-    }
-    if (players.size() < 2)
-        text_line(f, buffer, 300, lan_string(f, 4), white);
-    text_line(f, buffer, 335, lan_string(f, 15), soft);
-    if (host)
-        text_line(f, buffer, 357, lan_string(f, 16), soft);
+        text_line(f, buffer, 355, lan_string(f, 17), red);
 }
 } // namespace
 void refresh_lan_texts(FrontendState &f)
 {
-    for (unsigned i = 0; i < 8; ++i)
+    for (unsigned i = 0; i < first_slot; ++i)
     {
         const auto slot = std::span{f.source.host_texts}.subspan(i * frontend_host_text_bytes, frontend_host_text_bytes);
         (void)host_graphics_menu::Latin1Text(slot).append(lan_string(f, i)).finish();
@@ -160,88 +248,107 @@ std::uint32_t lan_player_slot(unsigned row, unsigned local_row, std::uint32_t lo
     }
     return slot;
 }
-std::uint32_t create_frontend_lan_wait_page(FrontendState &f, W key)
+std::uint32_t create_frontend_lan_wait_page(FrontendState &f, W key, SourceNavigationPageServices &pages,
+                                           SourceMainPageServices &calls)
 {
     f.shared_platform()->require_owner_thread();
-    const auto page = allocate_frontend_page_object_43d470(page_pool(f), 0x18);
-    for (W offset = 0; offset < 0x18u; offset += 4u)
+    const auto page = allocate_frontend_page_object_43d470(page_pool(f), page_bytes);
+    for (W offset = 0; offset < page_bytes; offset += 4u)
         set_page_word(f, page, offset, 0);
     set_page_word(f, page, 4, 4);
     set_page_word(f, page, 12, lan_wait_page_close);
     set_page_word(f, page, 16, lan_wait_page_event);
-    set_page_word(f, page, 8, key);
+    set_page_word(f, page, layout_word, 0xffffffffu);
     refresh_lan_texts(f);
+    sync_buttons(f, page, pages, calls);
+    set_page_word(f, page, 8, key);
     return page;
 }
-std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event, SourceNavigationPageServices &pages,
-                                              CampaignScoreMusic &music, SourceMainPageServices &calls)
+void destroy_frontend_lan_wait_page(FrontendState &f, W page)
+{
+    f.shared_platform()->require_owner_thread();
+    if (const auto child = page_word(f, page, child_word))
+        release_frontend_page_object_43d4c0(page_pool(f), child); // 43C970 is RET, as 4542A0
+    set_page_word(f, page, child_word, 0);
+}
+std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event, SourcePageFactoryServices &factory,
+                                              SourceNavigationPageServices &pages, CampaignScoreMusic &music,
+                                              SourceMainPageServices &calls)
 {
     f.shared_platform()->require_owner_thread();
     auto &lan = lan::session();
     const bool host = lan.role() == lan::Role::host;
-    const bool in_lobby = host || lan.connected();
+    const auto child = [&] { return page_word(f, page, child_word); };
+    const auto selected_id = [&]() -> W { return child() ? calls.menu_text_event(f, child(), 26, 0) : disabled_id; };
     switch (event)
     {
     case 1:
         lan.poll();
+        if (page_word(f, page, name_page_word) != 0)
+        {
+            // Back from the name page (9): its initials, unless left with ESC (5E3A30).
+            set_page_word(f, page, name_page_word, 0);
+            if (source_word(f, 0x5e3a30) == 0)
+            {
+                const auto name = f.source.source_bytes(0x5e3a34, 4);
+                std::string initials(reinterpret_cast<const char *>(name.data()), 3);
+                initials.resize(std::strlen(initials.c_str()));
+                lan.set_initials(initials);
+            }
+        }
         // The host goes on once everyone is READY; a joined PC once the host launches a race.
         if (host ? lan.lobby_open() && lan.all_ready() : lan.race_pending())
         {
             pages.feedback_440880(f, 3);
             (void)pop_frontend_page_43eef0(f, pages, music);
+            return 0;
         }
+        sync_buttons(f, page, pages, calls);
         break;
     case 3: {
         calls.background_4392b0(f, 188, 0);
+        sync_buttons(f, page, pages, calls);
         Buffer buffer;
-        if (in_lobby)
-            draw_lobby(f, buffer);
-        else
-            draw_host_list(f, page, buffer);
+        draw_texts(f, buffer);
         text_line(f, buffer, 385, lan_string(f, 7), red);
-        break;
+        [[fallthrough]];
     }
+    case 2:
     case 11:
-    case 12: {
-        if (host)
+    case 12:
+    case 20:
+        if (child())
+            (void)calls.menu_text_event(f, child(), event, 0);
+        break;
+    case 13:
+    case 14:
+        if (host && selected_id() == mode_id)
         {
-            // The host's mode: QUICK RACE or TOURNAMENT.
-            if (!lan.lobby_open())
-                break;
             lan.set_game_kind(lan.game_kind() == lan::tournament ? lan::quick_race : lan::tournament);
             calls.feedback_440890(f, event);
-            break;
         }
-        // A joining PC chooses a host in the list.
-        const auto count = W(lan.hosts().size());
-        if (in_lobby || lan.joining() || count == 0)
+        break;
+    case 16: {
+        const auto id = selected_id();
+        if (id == disabled_id)
             break;
-        auto selected = std::min(page_word(f, page, 0x14), count - 1u);
-        if (event == 11 && selected > 0)
-            --selected;
-        else if (event == 12 && selected + 1u < count)
-            ++selected;
-        else
-            break;
-        set_page_word(f, page, 0x14, selected);
         calls.feedback_440890(f, event);
+        if (id == mode_id)
+            lan.set_game_kind(lan.game_kind() == lan::tournament ? lan::quick_race : lan::tournament);
+        else if (id == ready_id)
+            lan.set_ready(!lan.ready_here());
+        else if (id == name_id)
+        {
+            // The original arcade name page (9), for this PC's player.
+            source_word(f, 0x5e3798) = 0;
+            source_word(f, 0x5ff4a0) = source_word(f, 0x5e37a4);
+            set_page_word(f, page, name_page_word, 1);
+            (void)push_frontend_page_43dfa0(f, 8, 9, factory, pages, music);
+        }
+        else if (!host && !lan.connected() && !lan.joining() && id < lan.hosts().size())
+            lan.join(id);
         break;
     }
-    case 16:
-        if (in_lobby)
-        {
-            if (lan.lobby_open())
-            {
-                lan.set_ready(!lan.ready_here());
-                calls.feedback_440890(f, event);
-            }
-        }
-        else if (!lan.joining() && !lan.hosts().empty())
-        {
-            lan.join(std::min<W>(page_word(f, page, 0x14), W(lan.hosts().size() - 1u)));
-            calls.feedback_440890(f, event);
-        }
-        break;
     case 17:
         lan.cancel();
         calls.feedback_440890(f, event);
@@ -253,6 +360,9 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
         source_word(f, 0x5ff448) = 99;
         source_word(f, 0x5ff44c) = 0x3e99999a;
         source_word(f, 0x5ff450) = 0xbf000000;
+        set_page_word(f, page, shown_word, 1);
+        if (child())
+            (void)calls.menu_text_event(f, child(), event, 0);
         break;
     default:
         break;

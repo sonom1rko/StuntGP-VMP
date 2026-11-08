@@ -1,6 +1,7 @@
 // NEW (not in the 2001 game): see include/sgn/lan_race_bridge.hpp.
 #include "sgn/lan_race_bridge.hpp"
 #include "sgn/lan_session.hpp"
+#include "sgn/lan_activity.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/race_session_pause.hpp"
 #include "sgn/race_session_scene.hpp"
@@ -140,6 +141,11 @@ void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t ran
 } // namespace
 void lan_poll_menu_frame()
 {
+    if (lan::close_requested)
+    {
+        lan::close_requested = false;
+        lan::session().stop();
+    }
     lan::session().poll();
 }
 void lan_capture_local_controls(RaceSessionState &s)

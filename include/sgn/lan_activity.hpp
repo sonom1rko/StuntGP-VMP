@@ -9,4 +9,7 @@ inline bool session_open{};
 // A LAN race runs: the pause menu does not stop the race (the other player
 // races on) and RESTART is not offered.
 inline bool race_running{};
+// The menu left the LAN game's pages (idle return to the title): the session
+// says goodbye at the next menu frame.
+inline bool close_requested{};
 } // namespace sgn::lan

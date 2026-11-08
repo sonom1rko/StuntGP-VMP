@@ -127,6 +127,12 @@ std::string get_name(const std::uint8_t *p)
     name.resize(std::strlen(name.c_str()));
     return name;
 }
+std::string get_initials(const std::uint8_t *p)
+{
+    std::string initials(reinterpret_cast<const char *>(p), initials_bytes - 1);
+    initials.resize(std::strlen(initials.c_str()));
+    return initials;
+}
 std::string dotted(const void *from)
 {
     char buffer[INET_ADDRSTRLEN]{};
@@ -209,7 +215,7 @@ void Session::start_host()
     local_address_ = primary_address();
     host_id_ = std::random_device{}() | 1u;
     next_race_id_ = 1;
-    players_ = {LobbyPlayer{machine_name(), false, true}};
+    players_ = {LobbyPlayer{machine_name(), false, true, initials_}};
     local_index_ = 0;
     lobby_open_ = true;
     kind_ = quick_race;
@@ -284,6 +290,15 @@ void Session::set_ready(bool ready)
         players_[0].ready = ready;
     last_hello_ = -1.0;
 }
+void Session::set_initials(std::string initials)
+{
+    if (initials.size() > initials_bytes - 1)
+        initials.resize(initials_bytes - 1);
+    initials_ = std::move(initials);
+    if (role_ == Role::host && !players_.empty() && lobby_open_)
+        players_[0].initials = initials_;
+    last_hello_ = last_lobby_ = -1.0;
+}
 void Session::set_game_kind(std::uint8_t kind)
 {
     if (role_ != Role::host || !lobby_open_ || kind == kind_)
@@ -341,7 +356,7 @@ void Session::send_lobby()
     {
         if (peers_[i].size == 0)
             continue;
-        std::uint8_t packet[6 + 4 + max_players * (name_bytes + 2)];
+        std::uint8_t packet[6 + 4 + max_players * (name_bytes + 2 + initials_bytes)];
         auto n = header(packet, lobby);
         packet[n++] = kind_;
         packet[n++] = lobby_open_ ? 1 : 0;
@@ -352,7 +367,9 @@ void Session::send_lobby()
             put_name(packet + n, p.name);
             packet[n + name_bytes] = p.ready ? 1 : 0;
             packet[n + name_bytes + 1] = p.present ? 1 : 0;
-            n += name_bytes + 2;
+            std::memset(packet + n + name_bytes + 2, 0, initials_bytes);
+            std::memcpy(packet + n + name_bytes + 2, p.initials.data(), std::min(p.initials.size(), initials_bytes - 1));
+            n += name_bytes + 2 + initials_bytes;
         }
         send_to(packet, n, peers_[i].address.data(), peers_[i].size);
     }
@@ -437,10 +454,11 @@ void Session::poll()
         last_hello_ = t;
         if (connected_ || joining_)
         {
-            std::uint8_t packet[6 + name_bytes + 1];
+            std::uint8_t packet[6 + name_bytes + 1 + initials_bytes]{};
             const auto n = header(packet, hello);
             put_name(packet + n, machine_name());
             packet[n + name_bytes] = ready_ ? 1 : 0;
+            std::memcpy(packet + n + name_bytes + 1, initials_.data(), std::min(initials_.size(), initials_bytes - 1));
             send_host(packet, sizeof packet);
         }
         else
@@ -497,7 +515,7 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
         for (unsigned i = 0; i < peers_.size(); ++i)
             if (same_address(from, from_size, peers_[i].address.data(), peers_[i].size))
                 index = i + 1;
-        if (type == hello && size >= 6 + name_bytes + 1)
+        if (type == hello && size >= 6 + name_bytes + 1 + initials_bytes)
         {
             if (index == 0)
             {
@@ -515,7 +533,10 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
             }
             peers_[index - 1].last_heard = now();
             if (lobby_open_)
+            {
                 players_[index].ready = data[6 + name_bytes] != 0;
+                players_[index].initials = get_initials(data + 6 + name_bytes + 1);
+            }
             return;
         }
         if (index == 0)
@@ -558,7 +579,7 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
     if (type == lobby && size >= 10)
     {
         const unsigned count = std::min<unsigned>(data[9], max_players);
-        if (size < 10 + count * (name_bytes + 2))
+        if (size < 10 + count * (name_bytes + 2 + initials_bytes))
             return;
         if (!connected_)
         {
@@ -572,8 +593,8 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
         players_.resize(count);
         for (unsigned i = 0; i < count; ++i)
         {
-            const auto *p = data + 10 + i * (name_bytes + 2);
-            players_[i] = {get_name(p), p[name_bytes] != 0, p[name_bytes + 1] != 0};
+            const auto *p = data + 10 + i * (name_bytes + 2 + initials_bytes);
+            players_[i] = {get_name(p), p[name_bytes] != 0, p[name_bytes + 1] != 0, get_initials(p + name_bytes + 2)};
         }
         return;
     }

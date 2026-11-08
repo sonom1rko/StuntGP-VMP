@@ -118,7 +118,7 @@ Word SourceMainMenuChildren::create_other_page(FrontendState &f, Word key, Word 
     if (kind == 27)
         return create_frontend_save_page_43e000(f, key, *this, *this, save_);
     if (kind == lan_wait_page_kind)
-        return create_frontend_lan_wait_page(f, key);
+        return create_frontend_lan_wait_page(f, key, *this, *this);
     if (kind == 20)
         return create_frontend_tournament_page_43e000(f, key, *this, *this);
     if (kind == 24)
@@ -140,7 +140,10 @@ void SourceMainMenuChildren::close_other_page(FrontendState &f, Word page, Word 
         return;
     }
     if (callback == lan_wait_page_close)
-        return; // NEW (LAN): nothing owned
+    {
+        destroy_frontend_lan_wait_page(f, page); // NEW (LAN): its buttons
+        return;
+    }
     if (callback == 0x455d70)
     {
         destroy_frontend_tournament_page_455d70(f, page);
@@ -291,7 +294,7 @@ void SourceMainMenuChildren::remaining_selection_page_event(FrontendState &f, Wo
         (void)dispatch_frontend_control_page_455800(f, page, event, *this, music_, *this, *this, *this);
         return;
     case lan_wait_page_event:
-        (void)dispatch_frontend_lan_wait_page(f, page, event, *this, music_, *this);
+        (void)dispatch_frontend_lan_wait_page(f, page, event, *this, *this, music_, *this);
         return;
     case 0x455d90:
         (void)dispatch_frontend_tournament_page_455d90(f, page, event, *this, music_, *this, *this);

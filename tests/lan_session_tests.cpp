@@ -67,6 +67,12 @@ try
           "second PC joined, every lobby lists three");
     check(a.local_index() == 1 && b.local_index() == 2 && b.host_name() == Session::machine_name(), "lobby order");
 
+    // Arcade names travel both ways and show in every lobby.
+    a.set_initials("ABC");
+    host.set_initials("XYZW"); // at most three letters
+    check(pump(all, [&] { return host.players()[1].initials == "ABC" && b.players()[0].initials == "XYZ"; }),
+          "arcade names in every lobby");
+
     // READY: the game starts only when everyone is ready.
     a.set_ready(true);
     b.set_ready(true);

@@ -49,7 +49,10 @@ struct LobbyPlayer
 {
     std::string name;
     bool ready{}, present{true}; // present: false once a player left a running game
+    std::string initials;        // the arcade name (page 9), up to 3 letters; empty: none chosen
+    bool operator==(const LobbyPlayer &) const = default;
 };
+inline constexpr std::size_t initials_bytes = 4;
 // Roster bytes: QUICK RACE 61C008..61C047 (64), TOURNAMENT 61C208..61C2D7 (0xD0).
 inline constexpr std::size_t roster_bytes = 0xd0;
 struct RaceSetup
@@ -127,6 +130,12 @@ class Session
     bool ready_here() const noexcept
     {
         return ready_;
+    }
+    // This PC's player's arcade name, while the lobby is open.
+    void set_initials(std::string initials);
+    const std::string &initials() const noexcept
+    {
+        return initials_;
     }
     std::uint8_t game_kind() const noexcept
     {
@@ -253,6 +262,7 @@ class Session
     std::vector<LobbyPlayer> players_;
     unsigned local_index_{};
     bool ready_{}, lobby_open_{};
+    std::string initials_;
     std::uint8_t kind_{quick_race};
 
     // lockstep

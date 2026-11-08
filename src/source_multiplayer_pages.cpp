@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "sgn/source_multiplayer_pages.hpp"
 #include "sgn/source_main_page.hpp"
 #include "sgn/source_menu_text.hpp"
@@ -348,6 +349,16 @@ void draw_table_456c80(FrontendState &f, W page, SourceMenuPageDrawServices &pan
     {
         const auto at = 0x5fd010u + row * 12u;
         format_46280c<1>(f, language(f, 0x1f), {read(f, at) + 1u}, 0x6250f8, 0x456e66);
+        // NEW (player names, requested): a player's arcade name replaces "PLAYER N".
+        if (const auto player = read(f, at); player < f.source.multiplayer_names.size() &&
+                                              f.source.multiplayer_names[player][0] != 0)
+        {
+            const auto &name = f.source.multiplayer_names[player];
+            const auto out = f.source.source_bytes(0x6250f8, 16);
+            std::fill(out.begin(), out.end(), std::uint8_t{0});
+            for (std::size_t k = 0; k < 15 && name[k] != 0; ++k)
+                out[k] = static_cast<std::uint8_t>(name[k]);
+        }
         raw_text(f, 0x43730000, y, 0x6250f8, 0xffc8c8ff, 6, 0);
         format_46280c<1>(f, f.source.source_bytes(0x488918, 3), {read(f, at + 4u)}, 0x6250f8, 0x456ea3);
         raw_text(f, 0x43af0000, y, 0x6250f8, 0xffc8c8ff, 6, 0x41600000);
