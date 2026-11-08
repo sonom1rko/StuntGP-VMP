@@ -48,6 +48,11 @@ enum class Text : unsigned
     none,
     no_controller,
     button,
+    reset_question,
+    reset_confirm,
+    reset_confirm_help,
+    reset_cancel,
+    reset_cancel_help,
     count
 };
 // ---- Texts: English, Nederlands, Deutsch, Svenska, Italiano, Espanol, Francais ----
@@ -57,44 +62,51 @@ constexpr std::array<Strings, 7> texts{{
      u8"Choose the keys and mouse buttons for driving.", u8"CONTROLLER", u8"Choose the controller buttons for driving.",
      u8"DEFAULTS", u8"Restore the original keys and buttons.", u8"Press ENTER, then the new key or mouse button.",
      u8"Press ENTER, then the new controller button.", u8"PRESS A KEY", u8"PRESS A BUTTON", u8"ESC to cancel.",
-     u8"STICK", u8"Uses the stick in this controller mode.", u8"NONE", u8"NO CONTROLLER CONNECTED", u8"BUTTON"},
+     u8"STICK", u8"Uses the stick in this controller mode.", u8"NONE", u8"NO CONTROLLER CONNECTED", u8"BUTTON", u8"RESET CONTROLS?", u8"RESET",
+     u8"Every key and button goes back to the original.", u8"CANCEL", u8"Keep the current controls."},
     {u8"BESTURING", u8"Wijs toetsen, muisknoppen en controllerknoppen toe.", u8"TOETSENBORD & MUIS",
      u8"Kies de toetsen en muisknoppen om te rijden.", u8"CONTROLLER", u8"Kies de controllerknoppen om te rijden.",
      u8"STANDAARD", u8"Herstel de oorspronkelijke toetsen en knoppen.",
      u8"Druk op ENTER en dan op de nieuwe toets of muisknop.", u8"Druk op ENTER en dan op de nieuwe controllerknop.",
      u8"DRUK OP EEN TOETS", u8"DRUK OP EEN KNOP", u8"ESC om te annuleren.", u8"STICK",
-     u8"Gebruikt de stick in deze controllermodus.", u8"GEEN", u8"GEEN CONTROLLER VERBONDEN", u8"KNOP"},
+     u8"Gebruikt de stick in deze controllermodus.", u8"GEEN", u8"GEEN CONTROLLER VERBONDEN", u8"KNOP", u8"BESTURING HERSTELLEN?", u8"HERSTELLEN",
+     u8"Alle toetsen en knoppen worden weer zoals origineel.", u8"ANNULEREN", u8"Huidige besturing behouden."},
     {u8"STEUERUNG", u8"Tasten, Maustasten und Controllertasten belegen.", u8"TASTATUR & MAUS",
      u8"Tasten und Maustasten zum Fahren wählen.", u8"CONTROLLER", u8"Controllertasten zum Fahren wählen.",
      u8"STANDARD", u8"Ursprüngliche Tasten wiederherstellen.", u8"ENTER drücken, dann die neue Taste oder Maustaste.",
      u8"ENTER drücken, dann die neue Controllertaste.", u8"TASTE DRÜCKEN", u8"KNOPF DRÜCKEN", u8"ESC zum Abbrechen.",
-     u8"STICK", u8"Nutzt in diesem Modus den Stick.", u8"KEINE", u8"KEIN CONTROLLER VERBUNDEN", u8"TASTE"},
+     u8"STICK", u8"Nutzt in diesem Modus den Stick.", u8"KEINE", u8"KEIN CONTROLLER VERBUNDEN", u8"TASTE", u8"STEUERUNG ZURÜCKSETZEN?", u8"ZURÜCKSETZEN",
+     u8"Alle Tasten werden wieder wie im Original belegt.", u8"ABBRECHEN", u8"Aktuelle Belegung behalten."},
     {u8"KONTROLLER", u8"Tilldela tangenter, musknappar och handkontrollsknappar.", u8"TANGENTBORD & MUS",
      u8"Välj tangenter och musknappar för att köra.", u8"HANDKONTROLL", u8"Välj handkontrollens knappar för att köra.",
      u8"STANDARD", u8"Återställ de ursprungliga tangenterna och knapparna.",
      u8"Tryck ENTER och sedan den nya tangenten eller musknappen.",
      u8"Tryck ENTER och sedan den nya knappen på handkontrollen.", u8"TRYCK PÅ EN TANGENT", u8"TRYCK PÅ EN KNAPP",
      u8"ESC för att avbryta.", u8"SPAK", u8"Använder spaken i detta läge.", u8"INGEN", u8"INGEN HANDKONTROLL ANSLUTEN",
-     u8"KNAPP"},
+     u8"KNAPP", u8"ÅTERSTÄLLA KONTROLLER?", u8"ÅTERSTÄLL",
+     u8"Alla tangenter och knappar blir som i originalet.", u8"AVBRYT", u8"Behåll de nuvarande kontrollerna."},
     {u8"COMANDI", u8"Assegna tasti, pulsanti del mouse e del controller.", u8"TASTIERA E MOUSE",
      u8"Scegli i tasti e i pulsanti del mouse per guidare.", u8"CONTROLLER",
      u8"Scegli i pulsanti del controller per guidare.", u8"PREDEFINITI", u8"Ripristina i tasti e i pulsanti originali.",
      u8"Premi INVIO, poi il nuovo tasto o pulsante del mouse.", u8"Premi INVIO, poi il nuovo pulsante del controller.",
      u8"PREMI UN TASTO", u8"PREMI UN PULSANTE", u8"ESC per annullare.", u8"LEVETTA", u8"In questa modalità usa la levetta.",
-     u8"NESSUNO", u8"NESSUN CONTROLLER COLLEGATO", u8"PULSANTE"},
+     u8"NESSUNO", u8"NESSUN CONTROLLER COLLEGATO", u8"PULSANTE", u8"RIPRISTINARE I COMANDI?", u8"RIPRISTINA",
+     u8"Tutti i tasti e i pulsanti tornano quelli originali.", u8"ANNULLA", u8"Mantieni i comandi attuali."},
     {u8"CONTROLES", u8"Asigna teclas, botones del ratón y del mando.", u8"TECLADO Y RATÓN",
      u8"Elige las teclas y los botones del ratón para conducir.", u8"MANDO", u8"Elige los botones del mando para conducir.",
      u8"PREDETERMINADOS", u8"Restaura las teclas y botones originales.",
      u8"Pulsa ENTER y luego la nueva tecla o botón del ratón.", u8"Pulsa ENTER y luego el nuevo botón del mando.",
      u8"PULSA UNA TECLA", u8"PULSA UN BOTÓN", u8"ESC para cancelar.", u8"PALANCA", u8"En este modo usa la palanca.",
-     u8"NINGUNO", u8"NINGÚN MANDO CONECTADO", u8"BOTÓN"},
+     u8"NINGUNO", u8"NINGÚN MANDO CONECTADO", u8"BOTÓN", u8"RESTAURAR CONTROLES?", u8"RESTAURAR",
+     u8"Todas las teclas y botones vuelven a los originales.", u8"CANCELAR", u8"Mantener los controles actuales."},
     {u8"COMMANDES", u8"Attribuez touches, boutons de souris et de manette.", u8"CLAVIER ET SOURIS",
      u8"Choisissez les touches et boutons de souris pour piloter.", u8"MANETTE",
      u8"Choisissez les boutons de la manette pour piloter.", u8"PAR DÉFAUT", u8"Rétablit les touches et boutons d'origine.",
      u8"Appuyez sur ENTRÉE, puis sur la nouvelle touche ou le bouton de souris.",
      u8"Appuyez sur ENTRÉE, puis sur le nouveau bouton de la manette.", u8"APPUYEZ SUR UNE TOUCHE",
      u8"APPUYEZ SUR UN BOUTON", u8"ÉCHAP pour annuler.", u8"STICK", u8"Utilise le stick dans ce mode.", u8"AUCUNE",
-     u8"AUCUNE MANETTE CONNECTÉE", u8"BOUTON"},
+     u8"AUCUNE MANETTE CONNECTÉE", u8"BOUTON", u8"RÉTABLIR LES COMMANDES ?", u8"RÉTABLIR",
+     u8"Toutes les touches et boutons reviennent à l'origine.", u8"ANNULER", u8"Garder les commandes actuelles."},
 }};
 constexpr std::array<std::array<std::u8string_view, action_count>, 7> action_labels{{
     {u8"ACCELERATE", u8"BRAKE", u8"STEER LEFT", u8"STEER RIGHT", u8"GEAR SHIFT", u8"STUNTS", u8"TURBO", u8"HORN",
@@ -228,8 +240,11 @@ constexpr W host_base = FrontendSourceStorage::host_controls_base;
 constexpr W name_words = 0;
 constexpr W main_descriptor_words = 4, main_row_words = 16, main_row_capacity = 5;
 constexpr W list_descriptor_words = 56, list_row_words = 68, list_row_capacity = action_count + 1;
+constexpr W confirm_descriptor_words = 156, confirm_row_words = 168, confirm_row_capacity = 3;
+static_assert(list_row_words + list_row_capacity * 8 <= confirm_descriptor_words);
 static_assert(main_row_words + main_row_capacity * 8 <= list_descriptor_words);
-static_assert(list_row_words + list_row_capacity * 8 <= std::tuple_size_v<decltype(FrontendSourceStorage::host_controls_menu)>);
+static_assert(confirm_row_words + confirm_row_capacity * 8 <=
+              std::tuple_size_v<decltype(FrontendSourceStorage::host_controls_menu)>);
 constexpr W host_address(W words)
 {
     return host_base + words * 4u;
@@ -240,8 +255,13 @@ enum Mode : W
 {
     main_mode,
     keyboard_mode,
-    controller_mode
+    controller_mode,
+    confirm_mode // DEFAULTS asks first
 };
+bool binding_mode(W mode)
+{
+    return mode == keyboard_mode || mode == controller_mode;
+}
 // Main rows (their IDs) and text identities.
 enum MainRow : W
 {
@@ -249,6 +269,11 @@ enum MainRow : W
     controller_row,
     original_row,
     reset_row
+};
+enum ConfirmRow : W
+{
+    confirm_reset_row = 1,
+    confirm_cancel_row
 };
 constexpr W text_family = 0x7e251000u;
 constexpr W main_text = 0x7e251000u;  // + Text (options label/help, keyboard, controller, reset)
@@ -469,8 +494,9 @@ W row_width(FrontendState &f, W mode)
         fill(out);
         widest = std::max(widest, measure_frontend_text_438910(metrics, out.finish(), scale));
     };
-    if (mode == main_mode)
-        for (const auto t : {Text::keyboard_label, Text::controller_label, Text::reset_label})
+    if (mode == main_mode || mode == confirm_mode)
+        for (const auto t : {Text::keyboard_label, Text::controller_label, Text::reset_label, Text::reset_confirm,
+                             Text::reset_cancel})
             measure([&](Latin1Text &out) { out.append(text(l, t)); });
     else
         for (unsigned action = 0; action < action_count; ++action)
@@ -490,16 +516,24 @@ W row_width(FrontendState &f, W mode)
 }
 W build_descriptor(FrontendState &f, W mode)
 {
-    const bool list = mode != main_mode;
-    const auto descriptor = host_address(list ? list_descriptor_words : main_descriptor_words);
-    const auto rows = host_address(list ? list_row_words : main_row_words);
+    const bool list = binding_mode(mode);
+    const auto descriptor = host_address(list                   ? list_descriptor_words
+                                         : mode == confirm_mode ? confirm_descriptor_words
+                                                                : main_descriptor_words);
+    const auto rows = host_address(list ? list_row_words : mode == confirm_mode ? confirm_row_words : main_row_words);
+    const auto capacity = list ? list_row_capacity : mode == confirm_mode ? confirm_row_capacity : main_row_capacity;
     for (W i = 0; i < 11; ++i) // same layer, position, scales, style and centring as 488358 (Options)
         source_word(f, descriptor + i * 4u) = source_word(f, 0x488358u + i * 4u);
     source_word(f, descriptor + 0x24u) = row_width(f, mode);
     source_word(f, descriptor + 0x28u) = rows;
     W count = 0;
     const auto row = [&](W id, W label, W help) { write_row(f, rows + 32u * count++, id, label, help); };
-    if (!list)
+    if (mode == confirm_mode)
+    {
+        row(confirm_reset_row, main_text + W(Text::reset_confirm), main_text + W(Text::reset_confirm_help));
+        row(confirm_cancel_row, main_text + W(Text::reset_cancel), main_text + W(Text::reset_cancel_help));
+    }
+    else if (!list)
     {
         row(keyboard_row, main_text + W(Text::keyboard_label), main_text + W(Text::keyboard_help));
         row(controller_row, main_text + W(Text::controller_label), main_text + W(Text::controller_help));
@@ -509,7 +543,7 @@ W build_descriptor(FrontendState &f, W mode)
     else
         for (W action = 0; action < action_count; ++action)
             row(action, list_label + mode * 0x20u + action, list_help + mode * 0x20u + action);
-    for (W i = count; i < (list ? list_row_capacity : main_row_capacity); ++i)
+    for (W i = count; i < capacity; ++i)
         clear_row(f, rows + 32u * i);
     return descriptor;
 }
@@ -543,6 +577,8 @@ W create_page(FrontendState &f, W key, W mode, SourceNavigationPageServices &pag
     set_page_word(f, page, 20, child);
     pages.page_event(f, child, 24, 0); // as 454D67/454D72
     pages.page_event(f, child, 22, 0);
+    if (mode == confirm_mode)
+        pages.page_event(f, child, 28, confirm_cancel_row - 1u); // CANCEL selected (43C980 event 28)
     set_page_word(f, page, 8, key);
     return page;
 }
@@ -610,7 +646,7 @@ W dispatch_host_controls_page(FrontendState &f, W page, W event, SourcePageFacto
         (void)calls.menu_text_event(f, child, event, 0);
         return 0;
     case 2:
-        if (mode != main_mode)
+        if (binding_mode(mode))
             poll_capture(f, mode, pages);
         (void)calls.menu_text_event(f, child, event, 0);
         return 0;
@@ -620,6 +656,7 @@ W dispatch_host_controls_page(FrontendState &f, W page, W event, SourcePageFacto
         Latin1Text title(buffer);
         title.append(text(l, mode == keyboard_mode     ? Text::keyboard_label
                              : mode == controller_mode ? Text::controller_label
+                             : mode == confirm_mode    ? Text::reset_question
                                                        : Text::options_label));
         draw_frontend_box_borrowed_439040(
             f,
@@ -650,10 +687,17 @@ W dispatch_host_controls_page(FrontendState &f, W page, W event, SourcePageFacto
             else if (row == original_row)
                 (void)push_frontend_page_43dfa0(f, 0, 19, factory, pages, music); // as 454E57
             else if (row == reset_row)
+                push(f, confirm_mode, pages, music); // asks before resetting
+            return 0;
+        }
+        if (mode == confirm_mode)
+        {
+            if (row == confirm_reset_row)
             {
                 controls::reset(f.world().source_input.profiles);
                 pages.feedback_440880(f, 20);
             }
+            (void)pop_frontend_page_43eef0(f, pages, music); // back to CONTROLS either way
             return 0;
         }
         auto &w = f.world();

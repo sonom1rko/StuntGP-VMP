@@ -3,7 +3,8 @@
 // OPTIONS is named CONTROLS and opens it: KEYBOARD & MOUSE and CONTROLLER list
 // the race actions with their key or button (ENTER, then the new key or button
 // changes it), CONTROLLER OPTIONS opens the original page (profile, controller
-// type, vibration), DEFAULTS restores the original controls. See
+// type, vibration), DEFAULTS restores the original controls after a
+// confirmation page (RESET or CANCEL, CANCEL selected; ESC cancels). See
 // host_controls.hpp for where the choices go. Built like the GRAPHICS page
 // (host_graphics_page.hpp): the recovered page object, MenuText child, push,
 // pop and text boxes, with descriptors and rows at host addresses 7E250000..

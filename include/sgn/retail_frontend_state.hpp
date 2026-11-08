@@ -718,7 +718,7 @@ struct FrontendSourceStorage
     // NEW: the CONTROLS page's descriptors, rows and page name (host_controls_page.cpp),
     // at host addresses 7E250000.., the same way as the GRAPHICS words above.
     static constexpr std::uint32_t host_controls_base = 0x7e250000u;
-    std::array<std::uint32_t, 160> host_controls_menu{};
+    std::array<std::uint32_t, 192> host_controls_menu{};
     PersistenceView persistence_view() noexcept;
     // Catalog5E37B8 remains inside cold_suffix. These views never allocate or
     // copy a bank; the actual input bytes remain with the resource owner.
