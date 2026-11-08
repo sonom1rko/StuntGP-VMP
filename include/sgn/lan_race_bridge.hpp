@@ -5,6 +5,9 @@ namespace sgn::retail
 {
 struct RaceSessionState;
 struct VehicleRandom;
+// Every menu frame: the LAN session answers and keeps the lobby current on
+// every page (track and car choice, tournament settings, standings).
+void lan_poll_menu_frame();
 // After the per-frame input dispatch: the local player's freshly read controls
 // (none while this PC shows the pause menu: the car rolls on without them).
 void lan_capture_local_controls(RaceSessionState &);

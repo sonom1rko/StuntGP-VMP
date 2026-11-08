@@ -1,11 +1,14 @@
 // LAN lockstep contracts (NEW feature, not in the 2001 game): discovery on this
-// machine, race publication, and identical per-step controls on both PCs.
+// machine, the lobby with READY, race publication, identical per-step controls
+// on every PC, a player leaving and the host closing the game.
 #include "sgn/lan_session.hpp"
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace sgn::lan;
 namespace
@@ -17,12 +20,12 @@ void check(bool ok, const std::string &what)
         throw std::runtime_error(what);
     ++checks;
 }
-template <class Done> bool pump(Session &a, Session &b, Done done, int milliseconds = 3000)
+template <class Done> bool pump(std::vector<Session *> all, Done done, int milliseconds = 3000)
 {
     for (int i = 0; i < milliseconds; ++i)
     {
-        a.poll();
-        b.poll();
+        for (auto *s : all)
+            s->poll();
         if (done())
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -40,95 +43,137 @@ TickInput controls(unsigned row, std::uint32_t tick)
 int main()
 try
 {
-    Session host, client;
+    Session host, a, b;
+    const std::vector<Session *> all{&host, &a, &b};
     host.start_host();
-    client.start_client();
-    check(host.role() == Role::host && client.role() == Role::client, "roles");
-    // The joining PC lists the host (once, although it answers on two addresses)
-    // and connects only when the player picks it.
-    check(pump(host, client, [&] { return !client.hosts().empty(); }), "discovery on this machine");
-    check(pump(host, client, [&] { return false; }, 1200) == false && client.hosts().size() == 1, "host listed once");
-    check(client.hosts()[0].name == Session::machine_name() && !client.hosts()[0].address.empty(), "host name and address");
-    check(!host.connected() && !client.connected() && !client.joining(), "nothing joined before the choice");
-    client.join(0);
-    check(client.joining(), "joining");
-    check(pump(host, client, [&] { return host.connected() && client.connected(); }), "joined the chosen host");
-    check(host.peer_name() == Session::machine_name() && client.peer_name() == Session::machine_name(), "peer names");
-    check(!client.joining(), "joined");
-    // A connected host no longer answers the discovery.
+    a.start_client();
+    b.start_client();
+    check(host.role() == Role::host && a.role() == Role::client, "roles");
+    check(host.lobby_open() && host.players().size() == 1 && host.players()[0].name == Session::machine_name(),
+          "the host's lobby holds the host");
+
+    // The joining PCs list the host (once, although it answers on two
+    // addresses) and join only when the player picks it.
+    check(pump(all, [&] { return !a.hosts().empty() && !b.hosts().empty(); }), "discovery on this machine");
+    check(!pump(all, [] { return false; }, 1200) && a.hosts().size() == 1, "host listed once");
+    check(a.hosts()[0].name == Session::machine_name() && !a.hosts()[0].address.empty() && a.hosts()[0].players == 1,
+          "host name, address and players");
+    check(!host.connected() && !a.connected(), "nothing joined before the choice");
+    a.join(0);
+    check(a.joining(), "joining");
+    check(pump(all, [&] { return a.connected() && host.players().size() == 2; }), "first PC joined");
+    b.join(0);
+    check(pump(all, [&] { return b.connected() && host.players().size() == 3 && a.players().size() == 3; }),
+          "second PC joined, every lobby lists three");
+    check(a.local_index() == 1 && b.local_index() == 2 && b.host_name() == Session::machine_name(), "lobby order");
+
+    // READY: the game starts only when everyone is ready.
+    a.set_ready(true);
+    b.set_ready(true);
+    check(pump(all, [&] { return host.players()[1].ready && host.players()[2].ready; }), "READY reaches the host");
+    check(!host.all_ready(), "the host is not ready yet");
+    host.set_ready(true);
+    check(host.all_ready(), "all ready");
+    check(pump(all, [&] { return a.players()[0].ready && b.players()[1].ready; }), "READY reaches the others");
+    // A new mode asks everyone again.
+    host.set_game_kind(tournament);
+    check(!host.all_ready() && !host.ready_here(), "a new mode clears READY");
+    check(pump(all, [&] { return a.game_kind() == tournament && !a.players()[0].ready; }), "mode reaches the others");
+    host.set_ready(true);
+    // The joined PCs send READY again with every keepalive.
+    check(pump(all, [&] { return host.all_ready(); }), "all ready again");
+
+    host.close_lobby();
+    check(pump(all, [&] { return !a.lobby_open() && !b.lobby_open(); }), "lobby closed everywhere");
     {
-        Session other;
-        other.start_client();
-        check(!pump(host, other, [&] { return !other.hosts().empty(); }, 1200), "busy host not listed");
-        other.stop();
+        Session late;
+        late.start_client();
+        check(!pump({&host, &late}, [&] { return !late.hosts().empty(); }, 1200), "a started game is not listed");
+        late.stop();
     }
 
-    std::array<std::uint8_t, 64> roster{};
+    std::array<std::uint8_t, roster_bytes> roster{};
     for (unsigned i = 0; i < roster.size(); ++i)
         roster[i] = static_cast<std::uint8_t>(i * 3u);
-    const auto id = host.host_publish_race(roster, 0x1234567u);
-    check(pump(host, client, [&] { return client.race_pending(); }), "race published");
-    const auto setup = client.take_race();
-    check(setup.race_id == id && setup.seed == 0x1234567u && setup.roster == roster, "race setup intact");
-    check(!client.race_pending(), "race taken once");
+    const auto id = host.host_publish_race(tournament, roster, 0x1234567u);
+    check(pump(all, [&] { return a.race_pending() && b.race_pending(); }), "race published");
+    const auto sa = a.take_race(), sb = b.take_race();
+    check(sa.race_id == id && sa.seed == 0x1234567u && sa.roster == roster && sa.kind == tournament &&
+              sa.players == 3 && sa.row == 1 && sb.row == 2,
+          "race setup intact, one row per PC");
+    check(!a.race_pending(), "race taken once");
 
-    host.begin_race(id, setup.seed, 0, {2, 4});
-    client.begin_race(id, setup.seed, 1, {2, 4});
-    check(host.vehicle(1) == 4 && client.local_row() == 1, "rows");
-    // Each side advances when it is ready; the client starts later and runs
-    // at another pace. Both must see the same two rows for every step.
+    const std::array<unsigned, max_players> cars{2, 4, 0, 0};
+    host.begin_race(id, sa.seed, 0, 3, cars);
+    a.begin_race(id, sa.seed, 1, 3, cars);
+    b.begin_race(id, sb.seed, 2, 3, cars);
+    check(a.vehicle(1) == 4 && a.local_row() == 1 && a.rows() == 3, "rows");
+    // Each PC advances when it is ready, at its own pace. All must see the
+    // same three rows for every step.
     constexpr std::uint32_t steps = 600;
-    std::array<std::array<TickInput, 2>, steps> seen_host{}, seen_client{};
-    std::uint32_t h = 0, c = 0, loop = 0;
+    std::vector<std::array<TickInput, max_players>> seen[3];
+    for (auto &v : seen)
+        v.resize(steps);
+    std::array<Session *, 3> pcs{&host, &a, &b};
+    std::array<std::uint32_t, 3> done{};
+    std::uint32_t loop = 0;
     const auto start = std::chrono::steady_clock::now();
-    while (h < steps || c < steps)
+    while (done[0] < steps || done[1] < steps || done[2] < steps)
     {
-        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(20))
-            throw std::runtime_error("lockstep stalled at host " + std::to_string(h) + " client " + std::to_string(c));
-        host.poll();
-        client.poll();
-        if (h < steps && host.ready())
-        {
-            host.set_latest_local(controls(0, h + Session::input_delay));
-            seen_host[h] = host.consume();
-            if (h % 60 == 0 && h > 0)
-                host.report_hash(h, 0xabcdefull + h);
-            ++h;
-        }
+        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(30))
+            throw std::runtime_error("lockstep stalled at " + std::to_string(done[0]) + " " + std::to_string(done[1]) +
+                                     " " + std::to_string(done[2]));
+        for (auto *s : pcs)
+            s->poll();
         ++loop;
-        if (c < steps && loop % 3 == 0 && client.ready()) // the client runs at another pace
+        for (unsigned p = 0; p < 3; ++p)
         {
-            client.set_latest_local(controls(1, c + Session::input_delay));
-            seen_client[c] = client.consume();
-            if (c % 60 == 0 && c > 0)
-                client.report_hash(c, 0xabcdefull + c);
-            ++c;
+            auto &s = *pcs[p];
+            if (done[p] >= steps || loop % (p + 1) != 0 || !s.ready()) // three paces
+                continue;
+            s.set_latest_local(controls(p, done[p] + Session::input_delay));
+            seen[p][done[p]] = s.consume();
+            if (done[p] % 60 == 0 && done[p] > 0)
+                s.report_hash(done[p], 0xabcdefull + done[p]);
+            ++done[p];
         }
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
     for (std::uint32_t t = 0; t < steps; ++t)
     {
-        check(seen_host[t] == seen_client[t], "same controls at step " + std::to_string(t));
-        if (t < Session::input_delay)
-            check(seen_host[t][0] == TickInput{} && seen_host[t][1] == TickInput{}, "empty first steps");
-        else
-            check(seen_host[t][0] == controls(0, t) && seen_host[t][1] == controls(1, t),
+        check(seen[0][t] == seen[1][t] && seen[0][t] == seen[2][t], "same controls at step " + std::to_string(t));
+        for (unsigned row = 0; row < 3; ++row)
+            check(seen[0][t][row] == (t < Session::input_delay ? TickInput{} : controls(row, t)),
                   "controls applied input_delay steps later");
     }
-    check(host.desyncs() == 0 && client.desyncs() == 0, "equal hashes are not a desync");
-    check(host.equal_checks() + client.equal_checks() >= 9, "hashes compared");
-    // A different hash on one side is reported.
+    check(host.desyncs() + a.desyncs() + b.desyncs() == 0, "equal hashes are not a desync");
+    check(host.equal_checks() >= 16 && a.equal_checks() >= 8 && b.equal_checks() >= 8, "hashes compared");
     host.report_hash(steps + 60, 1);
-    client.report_hash(steps + 60, 2);
-    check(pump(host, client, [&] { return client.desyncs() + host.desyncs() > 0; }, 1000), "desync reported");
+    a.report_hash(steps + 60, 2);
+    check(pump(all, [&] { return host.desyncs() + a.desyncs() > 0; }, 1000), "desync reported");
 
-    // The race ended by the host: the client no longer waits for it.
-    host.end_race();
-    check(pump(host, client, [&] { return client.ready(); }), "ended peer no longer awaited");
-    client.end_race();
+    // A joined PC leaves in the race: nobody waits for it, its car gets no
+    // driving controls, the others go on.
+    b.stop();
+    check(pump({&host, &a}, [&] { return host.row_ended(2) && a.row_ended(2); }), "a player left: row ended everywhere");
+    check(!host.players()[2].present && host.players().size() == 3, "the row stays, without its player");
+    for (std::uint32_t t = 0; t < 30; ++t)
+    {
+        check(pump({&host, &a}, [&] { return host.ready() && a.ready(); }), "no wait for the PC that left");
+        host.set_latest_local(controls(0, steps + t + Session::input_delay));
+        a.set_latest_local(controls(1, steps + t + Session::input_delay));
+        const auto h = host.consume(), c = a.consume();
+        check(h == c, "the others still agree");
+        check(std::all_of(h[2].bytes.begin(), h[2].bytes.begin() + 10, [](auto v) { return v == 0; }),
+              "the car of a player who left gets no driving controls");
+    }
+
+    // The host closes the game: the joined PC leaves the game and lists again.
     host.stop();
-    check(pump(host, client, [&] { return !client.connected(); }), "goodbye seen");
-    client.stop();
+    check(pump({&a}, [&] { return a.host_left(); }), "host closed: seen by the joined PC");
+    check(!a.connected() && a.ready() && a.players().empty() && a.role() == Role::client,
+          "back to the list, the race no longer waits");
+    a.stop();
     std::cout << "{\"passed\":true,\"checks\":" << checks << "}\n";
     return 0;
 }

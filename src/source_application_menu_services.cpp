@@ -1,6 +1,7 @@
 #include "sgn/source_application_menu_services.hpp"
 #include "sgn/source_menu_navigation_binding.hpp"
 #include "sgn/race_session.hpp"
+#include "sgn/lan_race_bridge.hpp"
 #include "sgn/source_script_path_formatter.hpp"
 #include "sgn/source_music_installed.hpp"
 #include "sgn/source_application_window_start_d3d12.hpp"
@@ -235,6 +236,7 @@ void SourceApplicationMenuServices::invoke(SourceApplicationCall operation)
     }
     if (operation == SourceApplicationCall::update_menu_441f00)
     {
+        lan_poll_menu_frame(); // NEW (LAN): no effect without a LAN game
         update_source_menu_frame_441f00(frontend_, counter_, require_menu(), transitions_);
         return;
     }

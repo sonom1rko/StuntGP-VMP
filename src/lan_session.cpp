@@ -27,23 +27,24 @@ namespace sgn::lan
 namespace
 {
 constexpr std::uint8_t magic[4]{'S', 'G', 'N', 'L'};
-constexpr std::uint8_t version = 2;
+constexpr std::uint8_t version = 3;
 enum : std::uint8_t
 {
-    hello = 1, // client -> chosen host: name (32)
-    welcome = 2,
-    race = 3,
-    input = 4,
-    race_end = 5,
+    hello = 1,    // client -> host: name (32), ready (1)
+    lobby = 2,    // host -> client: kind, open, your index, count, count x (name 32, ready, present)
+    race = 3,     // host -> client: id, seed, kind, players, row, roster (0xD0)
+    inputs = 4,   // both: race id, ended rows, hash tick, hash, count, count x (row, tick, controls 32)
+    race_end = 5, // both: race id
     bye = 6,
     discover = 7, // client broadcast: who hosts?
-    offer = 8     // host -> client: id (4), name (32)
+    offer = 8     // host -> client: id (4), name (32), players (1)
 };
-constexpr std::size_t name_bytes = 32;
+constexpr std::size_t name_bytes = 32, entry_bytes = 1 + 4 + 32, inputs_header = 6 + 4 + 1 + 4 + 8 + 1;
 constexpr double host_forget_seconds = 3.0, join_give_up_seconds = 5.0;
-// Loading a race blocks the frame loop for several seconds on either PC.
-constexpr double timeout_seconds = 30.0;
-constexpr std::uint32_t redundancy = 16;
+// Loading a race blocks the frame loop for several seconds on any PC; once
+// the race runs, a silent PC has gone.
+constexpr double menu_silence_seconds = 30.0, race_silence_seconds = 8.0;
+constexpr std::uint32_t client_redundancy = 16, relay_redundancy = 8;
 
 void put32(std::uint8_t *p, std::uint32_t v)
 {
@@ -163,8 +164,7 @@ Session &session()
 }
 Session::~Session()
 {
-    if (socket_ >= 0)
-        close_socket(socket_);
+    stop(); // closing the game says goodbye: a host's game closes for everyone
 }
 double Session::now()
 {
@@ -208,6 +208,11 @@ void Session::start_host()
     open(port);
     local_address_ = primary_address();
     host_id_ = std::random_device{}() | 1u;
+    next_race_id_ = 1;
+    players_ = {LobbyPlayer{machine_name(), false, true}};
+    local_index_ = 0;
+    lobby_open_ = true;
+    kind_ = quick_race;
 }
 void Session::start_client()
 {
@@ -216,49 +221,177 @@ void Session::start_client()
     session_open = true;
     open(0);
     local_address_ = primary_address();
+    next_race_id_ = 1;
 }
 void Session::stop()
 {
-    if (socket_ >= 0 && connected_)
+    if (socket_ >= 0)
     {
         std::uint8_t packet[8];
         const auto n = header(packet, bye);
-        send(packet, n);
-    }
-    if (socket_ >= 0)
+        for (int i = 0; i < 3; ++i)
+        {
+            if (role_ == Role::host)
+                for (const auto &peer : peers_)
+                    send_to(packet, n, peer.address.data(), peer.size);
+            else if (connected_)
+                send_host(packet, n);
+        }
         close_socket(socket_);
+    }
     socket_ = -1;
     role_ = Role::none;
     session_open = race_running = false;
-    connected_ = cancelled_ = false;
-    pending_.reset();
-    publishing_.reset();
-    race_active_ = peer_ended_ = false;
-    remote_race_ = 0;
+    connected_ = cancelled_ = joining_ = host_left_ = false;
     hosts_.clear();
-    joining_ = false;
-    peer_size_ = 0;
-    peer_name_.clear();
+    peers_.clear();
+    players_.clear();
+    host_address_size_ = 0;
+    host_name_.clear();
+    pending_.reset();
+    ready_ = lobby_open_ = false;
+    kind_ = quick_race;
+    race_active_ = false;
+    inputs_race_ = 0;
+}
+bool Session::connected() const noexcept
+{
+    if (role_ == Role::host)
+        return std::any_of(players_.begin() + (players_.empty() ? 0 : 1), players_.end(),
+                           [](const LobbyPlayer &p) { return p.present; });
+    return connected_;
 }
 void Session::join(std::size_t host_index)
 {
     if (role_ != Role::client || connected_ || host_index >= hosts_.size())
         return;
     const auto &h = hosts_[host_index];
-    join_target_ = h.sockaddr;
-    join_target_size_ = h.sockaddr_size;
-    peer_name_ = h.name;
+    host_address_ = h.sockaddr;
+    host_address_size_ = h.sockaddr_size;
+    host_name_ = h.name;
     joining_ = true;
+    host_left_ = false;
+    ready_ = false;
     join_started_ = now();
     last_hello_ = -1.0; // ask at once
 }
-void Session::send(const std::uint8_t *data, std::size_t size)
+void Session::set_ready(bool ready)
 {
-    if (socket_ < 0 || peer_size_ == 0)
+    if (!lobby_open_)
+        return;
+    ready_ = ready;
+    if (role_ == Role::host && !players_.empty())
+        players_[0].ready = ready;
+    last_hello_ = -1.0;
+}
+void Session::set_game_kind(std::uint8_t kind)
+{
+    if (role_ != Role::host || !lobby_open_ || kind == kind_)
+        return;
+    kind_ = kind;
+    for (auto &p : players_) // a new mode needs everyone's READY again
+        p.ready = false;
+    ready_ = false;
+    last_lobby_ = -1.0;
+}
+bool Session::all_ready() const noexcept
+{
+    return players_.size() >= 2 &&
+           std::all_of(players_.begin(), players_.end(), [](const LobbyPlayer &p) { return p.ready && p.present; });
+}
+void Session::close_lobby()
+{
+    lobby_open_ = false;
+    last_lobby_ = -1.0;
+}
+void Session::reopen_lobby()
+{
+    if (role_ != Role::host || lobby_open_)
+        return;
+    for (std::size_t i = players_.size(); i-- > 1;)
+        if (!players_[i].present)
+        {
+            players_.erase(players_.begin() + std::ptrdiff_t(i));
+            peers_.erase(peers_.begin() + std::ptrdiff_t(i - 1));
+        }
+    for (auto &p : players_)
+        p.ready = false;
+    ready_ = false;
+    lobby_open_ = true;
+    last_lobby_ = -1.0;
+}
+void Session::send_to(const std::uint8_t *data, std::size_t size, const void *to, unsigned to_size)
+{
+    if (socket_ < 0 || to_size == 0)
         return;
     ::sendto(static_cast<decltype(::socket(0, 0, 0))>(socket_), reinterpret_cast<const char *>(data),
-             static_cast<int>(size), 0, reinterpret_cast<const sockaddr *>(peer_.data()),
-             static_cast<socklen_t>(peer_size_));
+             static_cast<int>(size), 0, static_cast<const sockaddr *>(to), static_cast<socklen_t>(to_size));
+}
+void Session::send_host(const std::uint8_t *data, std::size_t size)
+{
+    send_to(data, size, host_address_.data(), host_address_size_);
+}
+double Session::silence_limit() const noexcept
+{
+    return race_active_ && tick_ > 0 ? race_silence_seconds : menu_silence_seconds;
+}
+void Session::send_lobby()
+{
+    for (std::size_t i = 0; i < peers_.size(); ++i)
+    {
+        if (peers_[i].size == 0)
+            continue;
+        std::uint8_t packet[6 + 4 + max_players * (name_bytes + 2)];
+        auto n = header(packet, lobby);
+        packet[n++] = kind_;
+        packet[n++] = lobby_open_ ? 1 : 0;
+        packet[n++] = static_cast<std::uint8_t>(i + 1);
+        packet[n++] = static_cast<std::uint8_t>(players_.size());
+        for (const auto &p : players_)
+        {
+            put_name(packet + n, p.name);
+            packet[n + name_bytes] = p.ready ? 1 : 0;
+            packet[n + name_bytes + 1] = p.present ? 1 : 0;
+            n += name_bytes + 2;
+        }
+        send_to(packet, n, peers_[i].address.data(), peers_[i].size);
+    }
+}
+void Session::drop_player(unsigned index, const char *why)
+{
+    if (index == 0 || index >= players_.size())
+        return;
+    std::fprintf(stderr, "LAN: %s %s\n", players_[index].name.c_str(), why);
+    if (lobby_open_)
+    {
+        players_.erase(players_.begin() + index);
+        peers_.erase(peers_.begin() + (index - 1));
+    }
+    else
+    {
+        // A running game keeps its rows: that player's car gets no controls.
+        players_[index].present = false;
+        players_[index].ready = false;
+        peers_[index - 1].size = 0;
+        peers_[index - 1].publishing.reset();
+        if (index < max_players)
+            ended_[index] = true;
+    }
+    last_lobby_ = -1.0;
+}
+void Session::lose_host(const char *why)
+{
+    std::fprintf(stderr, "LAN: %s %s\n", host_name_.c_str(), why);
+    connected_ = joining_ = false;
+    host_left_ = true;
+    host_address_size_ = 0;
+    pending_.reset();
+    players_.clear();
+    ready_ = lobby_open_ = false;
+    hosts_.clear();
+    next_race_id_ = 1; // a next host's game starts again from race 1
+    if (race_active_)
+        ended_.fill(true); // nobody to wait for; the race is left (see lan_race_bridge)
 }
 void Session::poll()
 {
@@ -278,94 +411,134 @@ void Session::poll()
     }
     const auto t = now();
     // A PC still loading the race (step 0) answers nothing for a while.
-    if (connected_ && t - last_heard_ > timeout_seconds && !(race_active_ && tick_ == 0))
-    {
-        std::fprintf(stderr, "LAN: peer silent for %.0f s\n", timeout_seconds);
-        connected_ = false;
-        if (race_active_)
-            peer_ended_ = true;
-    }
+    const bool loading = race_active_ && tick_ == 0;
+    if (role_ == Role::host && !loading)
+        for (unsigned i = 0; i < peers_.size(); ++i)
+            if (peers_[i].size != 0 && t - peers_[i].last_heard > silence_limit())
+            {
+                drop_player(i + 1, "went silent");
+                break;
+            }
+    if (role_ == Role::client && connected_ && !loading && t - host_heard_ > silence_limit())
+        lose_host("went silent");
     if (role_ == Role::client && !connected_)
     {
         std::erase_if(hosts_, [&](const HostEntry &h) { return t - h.last_seen > host_forget_seconds; });
         if (joining_ && t - join_started_ > join_give_up_seconds)
         {
-            std::fprintf(stderr, "LAN: %s did not answer\n", peer_name_.c_str());
+            std::fprintf(stderr, "LAN: %s did not answer\n", host_name_.c_str());
             joining_ = false;
         }
     }
     // Client: list the hosts by broadcast (and on this machine), ask the chosen
-    // one to join, then keep alive.
-    if (role_ == Role::client && t - last_hello_ > (connected_ ? 1.0 : 0.5))
+    // one to join, then keep alive with this player's name and READY.
+    if (role_ == Role::client && t - last_hello_ > (connected_ ? 0.25 : 0.5))
     {
         last_hello_ = t;
-        std::uint8_t packet[6 + name_bytes];
-        const auto n = header(packet, hello);
-        put_name(packet + n, machine_name());
-        if (connected_)
-            send(packet, sizeof packet);
-        else if (joining_)
-            ::sendto(s, reinterpret_cast<const char *>(packet), static_cast<int>(sizeof packet), 0,
-                     reinterpret_cast<const sockaddr *>(join_target_.data()),
-                     static_cast<socklen_t>(join_target_size_));
+        if (connected_ || joining_)
+        {
+            std::uint8_t packet[6 + name_bytes + 1];
+            const auto n = header(packet, hello);
+            put_name(packet + n, machine_name());
+            packet[n + name_bytes] = ready_ ? 1 : 0;
+            send_host(packet, sizeof packet);
+        }
         else
             for (const auto ip : {0xffffffffu, 0x7f000001u})
             {
                 std::uint8_t probe[8];
                 const auto size = header(probe, discover);
                 const auto target = address(ip, port);
-                ::sendto(s, reinterpret_cast<const char *>(probe), static_cast<int>(size), 0,
-                         reinterpret_cast<const sockaddr *>(&target), sizeof target);
+                send_to(probe, size, &target, sizeof target);
             }
     }
-    if (role_ == Role::host && connected_ && t - last_hello_ > 1.0)
+    if (role_ == Role::host && t - last_lobby_ > 0.25)
     {
-        last_hello_ = t;
-        std::uint8_t packet[8];
-        send(packet, header(packet, welcome));
+        last_lobby_ = t;
+        send_lobby();
+        for (auto &peer : peers_)
+            if (peer.publishing && peer.size != 0)
+            {
+                const auto &r = *peer.publishing;
+                std::uint8_t packet[6 + 11 + roster_bytes];
+                auto n = header(packet, race);
+                put32(packet + n, r.race_id);
+                put32(packet + n + 4, r.seed);
+                packet[n + 8] = r.kind;
+                packet[n + 9] = r.players;
+                packet[n + 10] = r.row;
+                std::memcpy(packet + n + 11, r.roster.data(), roster_bytes);
+                send_to(packet, sizeof packet, peer.address.data(), peer.size);
+            }
     }
-    if (publishing_ && t - last_race_send_ > 0.25)
-    {
-        last_race_send_ = t;
-        std::uint8_t packet[6 + 8 + 64];
-        auto n = header(packet, race);
-        put32(packet + n, publishing_->race_id);
-        put32(packet + n + 4, publishing_->seed);
-        std::memcpy(packet + n + 8, publishing_->roster.data(), 64);
-        send(packet, sizeof packet);
-    }
-    if (race_active_ && t - last_race_send_ > 0.1)
-    {
-        last_race_send_ = t;
-        send_inputs(); // keeps the stream alive while a step waits
-    }
+    if (race_active_ && t - last_send_ > 0.05)
+        send_inputs(); // keeps the controls flowing while a step waits
 }
 void Session::handle(const std::uint8_t *data, std::size_t size, const void *from, unsigned from_size)
 {
     if (size < 6 || std::memcmp(data, magic, 4) != 0 || data[4] != version)
         return;
     const auto type = data[5];
-    const bool from_peer = connected_ && same_address(from, from_size, peer_.data(), peer_size_);
-    const auto socket = static_cast<decltype(::socket(0, 0, 0))>(socket_);
-    if (type == discover && role_ == Role::host && !connected_)
+    if (role_ == Role::host)
     {
-        std::uint8_t packet[6 + 4 + name_bytes];
-        const auto n = header(packet, offer);
-        put32(packet + n, host_id_);
-        put_name(packet + n + 4, machine_name());
-        ::sendto(socket, reinterpret_cast<const char *>(packet), static_cast<int>(sizeof packet), 0,
-                 static_cast<const sockaddr *>(from), static_cast<socklen_t>(from_size));
+        if (type == discover)
+        {
+            if (!lobby_open_ || players_.size() >= max_players)
+                return; // a full or started game is not listed
+            std::uint8_t packet[6 + 4 + name_bytes + 1];
+            const auto n = header(packet, offer);
+            put32(packet + n, host_id_);
+            put_name(packet + n + 4, machine_name());
+            packet[n + 4 + name_bytes] = static_cast<std::uint8_t>(players_.size());
+            send_to(packet, sizeof packet, from, from_size);
+            return;
+        }
+        unsigned index = 0; // 1.. for a joined PC
+        for (unsigned i = 0; i < peers_.size(); ++i)
+            if (same_address(from, from_size, peers_[i].address.data(), peers_[i].size))
+                index = i + 1;
+        if (type == hello && size >= 6 + name_bytes + 1)
+        {
+            if (index == 0)
+            {
+                if (!lobby_open_ || players_.size() >= max_players || from_size > sizeof(Peer::address))
+                    return;
+                Peer peer;
+                std::memcpy(peer.address.data(), from, from_size);
+                peer.size = from_size;
+                peers_.push_back(peer);
+                players_.push_back({get_name(data + 6), false, true});
+                index = static_cast<unsigned>(players_.size() - 1);
+                cancelled_ = false;
+                std::fprintf(stderr, "LAN: %s joined\n", players_[index].name.c_str());
+                last_lobby_ = -1.0; // answer at once
+            }
+            peers_[index - 1].last_heard = now();
+            if (lobby_open_)
+                players_[index].ready = data[6 + name_bytes] != 0;
+            return;
+        }
+        if (index == 0)
+            return;
+        peers_[index - 1].last_heard = now();
+        if (type == bye)
+            drop_player(index, "left");
+        else if (type == inputs)
+            handle_inputs(data, size, index);
+        else if (type == race_end && size >= 10 && race_active_ && get32(data + 6) == race_id_ && index < max_players)
+            ended_[index] = true;
         return;
     }
-    if (type == offer && role_ == Role::client && !connected_ && size >= 6 + 4 + name_bytes &&
-        from_size <= sizeof(HostEntry::sockaddr))
+    if (role_ != Role::client)
+        return;
+    if (type == offer && !connected_ && size >= 6 + 4 + name_bytes + 1 && from_size <= sizeof(HostEntry::sockaddr))
     {
         const auto id = get32(data + 6);
         const auto loopback = (ntohl(static_cast<const sockaddr_in *>(from)->sin_addr.s_addr) >> 24) == 127u;
         auto entry = std::find_if(hosts_.begin(), hosts_.end(), [&](const HostEntry &h) { return h.id == id; });
         if (entry == hosts_.end())
         {
-            hosts_.push_back({id, get_name(data + 10), {}, {}, 0, 0});
+            hosts_.push_back({id, get_name(data + 10), {}, 0, {}, 0, 0});
             entry = hosts_.end() - 1;
         }
         // The same host heard on this machine and on the network: show the network address.
@@ -375,120 +548,138 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
             entry->sockaddr_size = from_size;
             entry->address = dotted(from);
         }
+        entry->players = data[10 + name_bytes];
         entry->last_seen = now();
         return;
     }
-    if (type == hello && role_ == Role::host && (!connected_ || from_peer))
-    {
-        if (!connected_)
-        {
-            std::memcpy(peer_.data(), from, std::min<std::size_t>(from_size, peer_.size()));
-            peer_size_ = from_size;
-            connected_ = true;
-            cancelled_ = false;
-            peer_name_ = size >= 6 + name_bytes ? get_name(data + 6) : std::string("?");
-            std::fprintf(stderr, "LAN: %s connected\n", peer_name_.c_str());
-        }
-        last_heard_ = now();
-        std::uint8_t packet[8];
-        send(packet, header(packet, welcome));
+    if (!same_address(from, from_size, host_address_.data(), host_address_size_) || !(connected_ || joining_))
         return;
-    }
-    const bool from_target = joining_ && same_address(from, from_size, join_target_.data(), join_target_size_);
-    if (type == welcome && role_ == Role::client && (from_target || from_peer))
+    host_heard_ = now();
+    if (type == lobby && size >= 10)
     {
+        const unsigned count = std::min<unsigned>(data[9], max_players);
+        if (size < 10 + count * (name_bytes + 2))
+            return;
         if (!connected_)
         {
+            connected_ = true;
             joining_ = false;
-            std::memcpy(peer_.data(), from, std::min<std::size_t>(from_size, peer_.size()));
-            peer_size_ = from_size;
-            connected_ = true;
-            std::fprintf(stderr, "LAN: connected to %s\n", peer_name_.c_str());
+            std::fprintf(stderr, "LAN: joined %s\n", host_name_.c_str());
         }
-        last_heard_ = now();
+        kind_ = data[6];
+        lobby_open_ = data[7] != 0;
+        local_index_ = data[8];
+        players_.resize(count);
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const auto *p = data + 10 + i * (name_bytes + 2);
+            players_[i] = {get_name(p), p[name_bytes] != 0, p[name_bytes + 1] != 0};
+        }
         return;
     }
-    if (!from_peer)
+    if (!connected_)
         return;
-    last_heard_ = now();
     if (type == bye)
-    {
-        connected_ = false;
-        if (race_active_)
-            peer_ended_ = true;
-        return;
-    }
-    if (type == race && role_ == Role::client && size >= 6 + 8 + 64)
+        lose_host("closed the game");
+    else if (type == race && size >= 6 + 11 + roster_bytes)
     {
         RaceSetup setup;
         setup.race_id = get32(data + 6);
         setup.seed = get32(data + 10);
-        std::memcpy(setup.roster.data(), data + 14, 64);
-        if (setup.race_id >= next_race_id_ && !(race_active_ && setup.race_id == race_id_))
+        setup.kind = data[14];
+        setup.players = data[15];
+        setup.row = data[16];
+        std::memcpy(setup.roster.data(), data + 17, roster_bytes);
+        if (setup.race_id >= next_race_id_ && !(race_active_ && setup.race_id == race_id_) &&
+            setup.players <= max_players && setup.row < setup.players)
             pending_ = setup;
-        return;
     }
-    if (type == race_end && size >= 10)
-    {
-        if (race_active_ && get32(data + 6) == race_id_)
-            peer_ended_ = true;
+    else if (type == inputs)
+        handle_inputs(data, size, 0);
+    else if (type == race_end && size >= 10 && race_active_ && get32(data + 6) == race_id_)
+        ended_[0] = true;
+}
+// Controls from a PC: a joined PC sends its own row, the host every row.
+void Session::handle_inputs(const std::uint8_t *data, std::size_t size, unsigned from_row)
+{
+    if (size < inputs_header)
         return;
-    }
-    if (type == input && size >= 6 + 9 + 12)
+    const auto id = get32(data + 6);
+    const unsigned count = data[inputs_header - 1];
+    if (size < inputs_header + count * entry_bytes)
+        return;
+    if (role_ == Role::host && from_row - 1u < peers_.size() && peers_[from_row - 1].publishing &&
+        peers_[from_row - 1].publishing->race_id == id)
+        peers_[from_row - 1].publishing.reset(); // that PC has started this race
+    if (id < inputs_race_)
+        return;
+    if (id != inputs_race_)
     {
-        const auto id = get32(data + 6), last = get32(data + 10);
-        const unsigned count = data[14];
-        if (size < 15 + count * 32u + 12u || count > redundancy)
-            return;
-        if (publishing_ && id == publishing_->race_id)
-            publishing_.reset(); // the client has started this race
-        if (id < remote_race_)
-            return;
-        if (id != remote_race_)
+        // Controls of a race this PC has not begun yet: keep them for it.
+        inputs_race_ = id;
+        for (auto &r : input_tick_)
+            r.fill(0);
+        newest_.fill(0);
+        for (auto &r : remote_hash_tick_)
+            r.fill(0);
+    }
+    if (role_ == Role::client && race_active_ && id == race_id_)
+        for (unsigned row = 0; row < max_players; ++row)
+            if (data[10] & (1u << row))
+                ended_[row] = true;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto *e = data + inputs_header + i * entry_bytes;
+        const unsigned row = e[0];
+        const auto tick = get32(e + 1);
+        if (row >= max_players || (role_ == Role::host ? row != from_row : row == local_index_))
+            continue;
+        std::memcpy(inputs_[row][tick % ring].bytes.data(), e + 5, 32);
+        input_tick_[row][tick % ring] = tick + 1u;
+        newest_[row] = std::max(newest_[row], tick + 1u);
+    }
+    const auto hash_tick = get32(data + 11);
+    std::uint64_t hash = 0;
+    for (int i = 0; i < 8; ++i)
+        hash |= std::uint64_t(data[15 + i]) << (8 * i);
+    if (hash_tick != 0 && race_active_ && id == race_id_)
+        compare_hash(from_row, hash_tick, hash);
+    if (role_ == Role::host && race_active_)
+        last_send_ = -1.0; // pass them on at the next poll
+}
+void Session::compare_hash(unsigned row, std::uint32_t tick, std::uint64_t hash)
+{
+    const auto k = (tick / 60u) % 64u;
+    remote_hash_tick_[row][k] = tick;
+    remote_hash_[row][k] = hash;
+    if (local_hash_tick_[k] == tick && tick > last_checked_[row])
+    {
+        last_checked_[row] = tick;
+        if (local_hash_[k] != hash)
         {
-            remote_race_ = id;
-            remote_tick_.fill(0);
-            remote_hash_tick_.fill(0);
+            ++desyncs_;
+            std::fprintf(stderr, "LAN: DESYNC with %s at step %u\n",
+                         row < players_.size() ? players_[row].name.c_str() : "?", tick);
         }
-        for (unsigned i = 0; i < count; ++i)
-        {
-            const auto tick = last - (count - 1u - i);
-            auto &slot = remote_[tick % ring];
-            std::memcpy(slot.bytes.data(), data + 15 + i * 32u, 32);
-            remote_tick_[tick % ring] = tick + 1u;
-        }
-        const auto *h = data + 15 + count * 32u;
-        const auto hash_tick = get32(h);
-        std::uint64_t hash = 0;
-        for (int i = 0; i < 8; ++i)
-            hash |= std::uint64_t(h[4 + i]) << (8 * i);
-        if (hash_tick != 0)
-        {
-            const auto k = (hash_tick / 60u) % 64u;
-            remote_hash_tick_[k] = hash_tick;
-            remote_hash_[k] = hash;
-            if (local_hash_tick_[k] == hash_tick && hash_tick > last_checked_)
-            {
-                last_checked_ = hash_tick;
-                if (local_hash_[k] != hash)
-                {
-                    ++desyncs_;
-                    std::fprintf(stderr, "LAN: DESYNC at step %u\n", hash_tick);
-                }
-                else
-                    ++matches_;
-            }
-        }
+        else
+            ++matches_;
     }
 }
-std::uint32_t Session::host_publish_race(std::span<const std::uint8_t, 64> roster, std::uint32_t seed)
+std::uint32_t Session::host_publish_race(std::uint8_t kind, std::span<const std::uint8_t> roster, std::uint32_t seed)
 {
     RaceSetup setup;
     setup.race_id = next_race_id_++;
     setup.seed = seed;
-    std::copy(roster.begin(), roster.end(), setup.roster.begin());
-    publishing_ = setup;
-    last_race_send_ = -1.0;
+    setup.kind = kind;
+    setup.players = static_cast<std::uint8_t>(players_.size());
+    std::copy_n(roster.begin(), std::min(roster.size(), roster_bytes), setup.roster.begin());
+    for (unsigned i = 0; i < peers_.size(); ++i)
+        if (peers_[i].size != 0)
+        {
+            setup.row = static_cast<std::uint8_t>(i + 1);
+            peers_[i].publishing = setup;
+        }
+    last_lobby_ = -1.0;
     return setup.race_id;
 }
 RaceSetup Session::take_race()
@@ -498,27 +689,39 @@ RaceSetup Session::take_race()
     next_race_id_ = setup.race_id + 1u;
     return setup;
 }
-void Session::begin_race(std::uint32_t race_id, std::uint32_t seed, unsigned local_row,
-                         std::array<unsigned, 2> vehicles)
+void Session::begin_race(std::uint32_t race_id, std::uint32_t seed, unsigned local_row, unsigned rows,
+                         std::array<unsigned, max_players> vehicles)
 {
     race_active_ = race_running = true;
-    peer_ended_ = !connected_;
     race_id_ = race_id;
     seed_ = seed;
     tick_ = 0;
-    sent_until_ = 0;
     local_row_ = local_row;
+    local_index_ = local_row;
+    rows_ = std::min(rows, max_players);
     vehicles_ = vehicles;
-    local_.fill({});
-    latest_local_ = last_remote_ = {};
+    latest_local_ = {};
+    last_.fill({});
     local_hash_tick_.fill(0);
-    matches_ = desyncs_ = last_checked_ = 0;
-    if (remote_race_ != race_id)
+    last_checked_.fill(0);
+    matches_ = desyncs_ = 0;
+    if (inputs_race_ != race_id)
     {
-        remote_race_ = race_id;
-        remote_tick_.fill(0);
-        remote_hash_tick_.fill(0);
+        inputs_race_ = race_id;
+        for (auto &r : input_tick_)
+            r.fill(0);
+        newest_.fill(0);
+        for (auto &r : remote_hash_tick_)
+            r.fill(0);
     }
+    input_tick_[local_row_].fill(0);
+    newest_[local_row_] = 0;
+    // Rows without a player here to send controls: the players who left, or
+    // everyone else when this PC is no longer in a game.
+    for (unsigned row = 0; row < max_players; ++row)
+        ended_[row] = row >= rows_ || (row != local_row_ && (role_ == Role::host
+                                                                 ? row >= players_.size() || !players_[row].present
+                                                                 : !connected_));
 }
 void Session::end_race()
 {
@@ -531,54 +734,55 @@ void Session::end_race()
     const auto n = header(packet, race_end);
     put32(packet + n, race_id_);
     for (int i = 0; i < 3; ++i)
-        send(packet, sizeof packet);
+    {
+        if (role_ == Role::host)
+            for (const auto &peer : peers_)
+                send_to(packet, sizeof packet, peer.address.data(), peer.size);
+        else if (connected_)
+            send_host(packet, sizeof packet);
+    }
 }
 bool Session::ready() const noexcept
 {
-    if (!race_active_ || peer_ended_ || tick_ < input_delay)
+    if (!race_active_ || tick_ < input_delay)
         return true;
-    return remote_race_ == race_id_ && remote_tick_[tick_ % ring] == tick_ + 1u;
+    if (inputs_race_ != race_id_)
+        return false;
+    for (unsigned row = 0; row < rows_; ++row)
+        if (row != local_row_ && !ended_[row] && input_tick_[row][tick_ % ring] != tick_ + 1u)
+            return false;
+    return true;
 }
-std::array<TickInput, 2> Session::consume()
+std::array<TickInput, max_players> Session::consume()
 {
-    std::array<TickInput, 2> rows{};
+    std::array<TickInput, max_players> out{};
     const auto t = tick_;
-    rows[local_row_] = t < input_delay ? TickInput{} : local_[t % ring];
-    auto &remote = rows[1u - local_row_];
-    if (t < input_delay)
-        remote = {};
-    else if (!peer_ended_ && remote_race_ == race_id_ && remote_tick_[t % ring] == t + 1u)
-        remote = last_remote_ = remote_[t % ring];
-    else
+    for (unsigned row = 0; row < rows_; ++row)
     {
-        remote = last_remote_;
-        if (peer_ended_) // the other player left the race: its car rolls to a stop
-            std::fill_n(remote.bytes.begin(), 10, std::uint8_t{0});
+        if (t < input_delay)
+            continue;
+        if (input_tick_[row][t % ring] == t + 1u && (row == local_row_ || !ended_[row]))
+            out[row] = last_[row] = inputs_[row][t % ring];
+        else
+        {
+            // A player who left: the last controls without driving, the car rolls to a stop.
+            out[row] = last_[row];
+            std::fill_n(out[row].bytes.begin(), 10, std::uint8_t{0});
+        }
     }
-    local_[(t + input_delay) % ring] = latest_local_;
-    sent_until_ = t + input_delay;
+    const auto ahead = t + input_delay;
+    inputs_[local_row_][ahead % ring] = latest_local_;
+    input_tick_[local_row_][ahead % ring] = ahead + 1u;
+    newest_[local_row_] = ahead + 1u;
     send_inputs();
     ++tick_;
-    return rows;
+    return out;
 }
 void Session::send_inputs()
 {
-    if (!race_active_ || sent_until_ < input_delay)
+    last_send_ = now();
+    if (!race_active_ || socket_ < 0)
         return;
-    const auto first = std::max<std::uint32_t>(input_delay, sent_until_ + 1u >= redundancy ? sent_until_ + 1u - redundancy : 0u);
-    const unsigned count = sent_until_ - first + 1u;
-    std::uint8_t packet[15 + redundancy * 32 + 12];
-    auto n = header(packet, input);
-    put32(packet + n, race_id_);
-    put32(packet + n + 4, sent_until_);
-    packet[n + 8] = static_cast<std::uint8_t>(count);
-    n += 9;
-    for (unsigned i = 0; i < count; ++i)
-    {
-        std::memcpy(packet + n, local_[(first + i) % ring].bytes.data(), 32);
-        n += 32;
-    }
-    // The newest local hash.
     std::uint32_t hash_tick = 0;
     std::uint64_t hash = 0;
     for (unsigned k = 0; k < 64; ++k)
@@ -587,27 +791,63 @@ void Session::send_inputs()
             hash_tick = local_hash_tick_[k];
             hash = local_hash_[k];
         }
-    put32(packet + n, hash_tick);
-    for (int i = 0; i < 8; ++i)
-        packet[n + 4 + i] = static_cast<std::uint8_t>(hash >> (8 * i));
-    n += 12;
-    send(packet, n);
+    std::uint8_t packet[1400];
+    std::uint8_t ended = 0;
+    for (unsigned row = 0; row < max_players; ++row)
+        if (ended_[row] && row != local_row_)
+            ended |= std::uint8_t(1u << row);
+    auto build = [&](unsigned skip_row, std::uint32_t window) {
+        auto n = header(packet, inputs);
+        put32(packet + n, race_id_);
+        packet[n + 4] = role_ == Role::host ? ended : 0;
+        put32(packet + n + 5, hash_tick);
+        for (int i = 0; i < 8; ++i)
+            packet[n + 9 + i] = static_cast<std::uint8_t>(hash >> (8 * i));
+        n = inputs_header;
+        unsigned count = 0;
+        for (unsigned row = 0; row < rows_; ++row)
+        {
+            if (row == skip_row || (role_ == Role::client && row != local_row_))
+                continue;
+            const auto newest = newest_[row];
+            for (auto tick = newest > window ? newest - window : 0u; tick < newest; ++tick)
+            {
+                if (input_tick_[row][tick % ring] != tick + 1u || n + entry_bytes > sizeof packet)
+                    continue;
+                packet[n] = static_cast<std::uint8_t>(row);
+                put32(packet + n + 1, tick);
+                std::memcpy(packet + n + 5, inputs_[row][tick % ring].bytes.data(), 32);
+                n += entry_bytes;
+                ++count;
+            }
+        }
+        packet[inputs_header - 1] = static_cast<std::uint8_t>(count);
+        return n;
+    };
+    if (role_ == Role::client)
+        send_host(packet, build(max_players, client_redundancy));
+    else
+        for (unsigned i = 0; i < peers_.size(); ++i)
+            if (peers_[i].size != 0)
+                send_to(packet, build(i + 1, relay_redundancy), peers_[i].address.data(), peers_[i].size);
 }
 void Session::report_hash(std::uint32_t tick, std::uint64_t hash)
 {
     const auto k = (tick / 60u) % 64u;
     local_hash_tick_[k] = tick;
     local_hash_[k] = hash;
-    if (remote_hash_tick_[k] == tick && tick > last_checked_)
-    {
-        last_checked_ = tick;
-        if (remote_hash_[k] != hash)
+    for (unsigned row = 0; row < max_players; ++row)
+        if (remote_hash_tick_[row][k] == tick && tick > last_checked_[row])
         {
-            ++desyncs_;
-            std::fprintf(stderr, "LAN: DESYNC at step %u\n", tick);
+            last_checked_[row] = tick;
+            if (remote_hash_[row][k] != hash)
+            {
+                ++desyncs_;
+                std::fprintf(stderr, "LAN: DESYNC with %s at step %u\n",
+                             row < players_.size() ? players_[row].name.c_str() : "?", tick);
+            }
+            else
+                ++matches_;
         }
-        else
-            ++matches_;
-    }
 }
 } // namespace sgn::lan

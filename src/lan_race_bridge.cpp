@@ -3,6 +3,8 @@
 #include "sgn/lan_session.hpp"
 #include "sgn/race_session.hpp"
 #include "sgn/race_session_pause.hpp"
+#include "sgn/race_session_scene.hpp"
+#include "sgn/retail_scene_transition.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +33,7 @@ struct Row
     VehicleInput previous{};
     bool started{};
 };
-std::array<Row, 2> rows;
+std::array<Row, lan::max_players> rows;
 void apply(RaceSessionState &s, unsigned vehicle, const lan::TickInput &t, Row &row)
 {
     auto &physics = s.vehicles.physics[vehicle];
@@ -136,6 +138,10 @@ void trace_step(const RaceSessionState &s, std::uint32_t tick, std::uint32_t ran
     std::fflush(out);
 }
 } // namespace
+void lan_poll_menu_frame()
+{
+    lan::session().poll();
+}
 void lan_capture_local_controls(RaceSessionState &s)
 {
     auto &lan = lan::session();
@@ -152,6 +158,16 @@ bool lan_step_must_wait(RaceSessionState &s)
     if (!lan.race_active())
         return false;
     lan.poll();
+    if (lan.role() == lan::Role::client && lan.host_left())
+    {
+        // The host closed the game: leave the race as the pause menu's EXIT
+        // does (445350 marker, 441E20 request, which ignores a repeat while
+        // pending); the race ends without points.
+        s.options.transient = 1;
+        auto transition = scene_transition_world(s);
+        auto result = scene_race_result_world(s);
+        request_scene_transition(transition, result);
+    }
     if (session_pause_gate_view(s).other_gate == 1u)
         return false; // the step only runs the pause gate
     return !lan.ready();
@@ -197,7 +213,7 @@ void lan_apply_step(RaceSessionState &s, VehicleRandom &random)
         rows = {};
     }
     const auto inputs = lan.consume();
-    for (unsigned row = 0; row < 2; ++row)
+    for (unsigned row = 0; row < lan.rows(); ++row)
         apply(s, lan.vehicle(row), inputs[row], rows[row]);
     trace_step(s, tick, random.state);
     if (tick != 0 && tick % 60u == 0)

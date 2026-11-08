@@ -38,23 +38,34 @@ std::u8string upper(const std::string &text)
         out.push_back(static_cast<char8_t>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c));
     return out;
 }
-constexpr W white = 0xffffffff, soft = 0xffc8c8ff, grey = 0xff9090a0, red = 0xffff8080;
+constexpr W white = 0xffffffff, soft = 0xffc8c8ff, grey = 0xff9090a0, red = 0xffff8080, green = 0xff80ff80;
 constexpr unsigned visible_hosts = 6;
+using Buffer = std::array<std::uint8_t, 96>;
+void text_line(FrontendState &f, Buffer &buffer, float y, std::u8string_view text, W color, float scale = 1.0f)
+{
+    line(f, at(y), host_graphics_menu::Latin1Text(buffer).append(text).finish(), color, scale);
+}
+std::u8string u8(const std::string &text)
+{
+    return std::u8string(text.begin(), text.end());
+}
 // The joining PC's list: one row per host that answered, the chosen one marked.
-void draw_host_list(FrontendState &f, W page, std::array<std::uint8_t, 96> &buffer)
+void draw_host_list(FrontendState &f, W page, Buffer &buffer)
 {
     auto &lan = lan::session();
     const auto &hosts = lan.hosts();
     if (lan.joining())
     {
-        line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 10)).finish(), white);
-        line(f, at(240), host_graphics_menu::Latin1Text(buffer).append(upper(lan.peer_name())).finish(), soft);
+        text_line(f, buffer, 200, lan_string(f, 10), white, 1.25f);
+        text_line(f, buffer, 240, upper(lan.host_name()), soft, 1.25f);
         return;
     }
-    line(f, at(120), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 5)).finish(), white);
+    text_line(f, buffer, 120, lan_string(f, 5), white, 1.25f);
+    if (lan.host_left())
+        text_line(f, buffer, 300, lan_string(f, 17), red);
     if (hosts.empty())
     {
-        line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 8)).finish(), grey, 1.0f);
+        text_line(f, buffer, 200, lan_string(f, 8), grey);
         return;
     }
     const auto selected = std::min<W>(page_word(f, page, 0x14), W(hosts.size() - 1u));
@@ -62,12 +73,46 @@ void draw_host_list(FrontendState &f, W page, std::array<std::uint8_t, 96> &buff
     for (W i = first; i < hosts.size() && i < first + visible_hosts; ++i)
     {
         const auto &h = hosts[i];
-        const auto row = upper(h.name) + u8"   " + std::u8string(h.address.begin(), h.address.end());
-        const auto text = (i == selected ? u8"> " + row + u8" <" : row);
-        line(f, at(170.0f + 28.0f * float(i - first)), host_graphics_menu::Latin1Text(buffer).append(text).finish(),
-             i == selected ? white : grey, 1.0f);
+        const auto row = upper(h.name) + u8"   " + u8(h.address) + u8"   " + u8(std::to_string(h.players)) + u8"/" +
+                         u8(std::to_string(lan::max_players));
+        text_line(f, buffer, 170.0f + 28.0f * float(i - first), i == selected ? u8"> " + row + u8" <" : row,
+                  i == selected ? white : grey);
     }
-    line(f, at(350), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 9)).finish(), soft, 1.0f);
+    text_line(f, buffer, 350, lan_string(f, 9), soft);
+}
+// The lobby, on the host and on the joined PCs: mode, players and READY.
+void draw_lobby(FrontendState &f, Buffer &buffer)
+{
+    auto &lan = lan::session();
+    const bool host = lan.role() == lan::Role::host;
+    const auto title = host ? upper(lan::Session::machine_name()) + u8"   " + u8(lan.local_address())
+                            : upper(lan.host_name());
+    text_line(f, buffer, 90, title, soft);
+    const auto mode = lan_string(f, lan.game_kind() == lan::tournament ? 12 : 11);
+    text_line(f, buffer, 125, host && lan.lobby_open() ? u8"< " + std::u8string(mode) + u8" >" : std::u8string(mode),
+              white, 1.25f);
+    const auto &players = lan.players();
+    for (unsigned i = 0; i < players.size(); ++i)
+    {
+        const auto &p = players[i];
+        auto row = upper(p.name);
+        if (lan.lobby_open())
+            row += u8"   " + std::u8string(lan_string(f, p.ready ? 13 : 14));
+        if (i == lan.local_index())
+            row = u8"> " + row + u8" <";
+        text_line(f, buffer, 175.0f + 28.0f * float(i), row,
+                  !p.present ? grey : (lan.lobby_open() && p.ready) ? green : white);
+    }
+    if (!lan.lobby_open())
+    {
+        text_line(f, buffer, 300, lan_string(f, 6), white);
+        return;
+    }
+    if (players.size() < 2)
+        text_line(f, buffer, 300, lan_string(f, 4), white);
+    text_line(f, buffer, 335, lan_string(f, 15), soft);
+    if (host)
+        text_line(f, buffer, 357, lan_string(f, 16), soft);
 }
 } // namespace
 void refresh_lan_texts(FrontendState &f)
@@ -99,9 +144,21 @@ void prepare_lan_multi_rows(FrontendState &f)
     // rows[32..39] stay zero: the terminator row (text 0).
     source_word(f, 0x488168u + 0x28u) = FrontendSourceStorage::host_multi_rows_base;
 }
-std::uint32_t lan_remote_slot(std::uint32_t local_slot) noexcept
+std::uint32_t lan_player_slot(unsigned row, unsigned local_row, std::uint32_t local_slot) noexcept
 {
-    return local_slot == 4u ? 3u : 4u;
+    if (row == local_row)
+        return local_slot;
+    // The other players take the physical slots 1..4 this PC's player does not use, in row order.
+    std::uint32_t slot = 0;
+    for (unsigned r = 0; r <= row; ++r)
+    {
+        if (r == local_row)
+            continue;
+        do
+            ++slot;
+        while (slot == local_slot);
+    }
+    return slot;
 }
 std::uint32_t create_frontend_lan_wait_page(FrontendState &f, W key)
 {
@@ -121,11 +178,14 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
 {
     f.shared_platform()->require_owner_thread();
     auto &lan = lan::session();
+    const bool host = lan.role() == lan::Role::host;
+    const bool in_lobby = host || lan.connected();
     switch (event)
     {
     case 1:
         lan.poll();
-        if (lan.role() == lan::Role::host ? lan.connected() : lan.race_pending())
+        // The host goes on once everyone is READY; a joined PC once the host launches a race.
+        if (host ? lan.lobby_open() && lan.all_ready() : lan.race_pending())
         {
             pages.feedback_440880(f, 3);
             (void)pop_frontend_page_43eef0(f, pages, music);
@@ -133,29 +193,28 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
         break;
     case 3: {
         calls.background_4392b0(f, 188, 0);
-        std::array<std::uint8_t, 96> buffer;
-        if (lan.role() == lan::Role::host)
-        {
-            line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 4)).finish(), white);
-            const auto name = upper(lan::Session::machine_name()) + u8"   " +
-                              std::u8string(lan.local_address().begin(), lan.local_address().end());
-            line(f, at(240), host_graphics_menu::Latin1Text(buffer).append(name).finish(), soft);
-        }
-        else if (lan.connected())
-        {
-            line(f, at(200), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 6)).finish(), white);
-            line(f, at(240), host_graphics_menu::Latin1Text(buffer).append(upper(lan.peer_name())).finish(), soft);
-        }
+        Buffer buffer;
+        if (in_lobby)
+            draw_lobby(f, buffer);
         else
             draw_host_list(f, page, buffer);
-        line(f, at(380), host_graphics_menu::Latin1Text(buffer).append(lan_string(f, 7)).finish(), red, 1.0f);
+        text_line(f, buffer, 385, lan_string(f, 7), red);
         break;
     }
     case 11:
     case 12: {
-        // NEW (LAN): choose a host in the list.
+        if (host)
+        {
+            // The host's mode: QUICK RACE or TOURNAMENT.
+            if (!lan.lobby_open())
+                break;
+            lan.set_game_kind(lan.game_kind() == lan::tournament ? lan::quick_race : lan::tournament);
+            calls.feedback_440890(f, event);
+            break;
+        }
+        // A joining PC chooses a host in the list.
         const auto count = W(lan.hosts().size());
-        if (lan.role() != lan::Role::client || lan.connected() || lan.joining() || count == 0)
+        if (in_lobby || lan.joining() || count == 0)
             break;
         auto selected = std::min(page_word(f, page, 0x14), count - 1u);
         if (event == 11 && selected > 0)
@@ -169,7 +228,15 @@ std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &f, W page, W event,
         break;
     }
     case 16:
-        if (lan.role() == lan::Role::client && !lan.connected() && !lan.joining() && !lan.hosts().empty())
+        if (in_lobby)
+        {
+            if (lan.lobby_open())
+            {
+                lan.set_ready(!lan.ready_here());
+                calls.feedback_440890(f, event);
+            }
+        }
+        else if (!lan.joining() && !lan.hosts().empty())
         {
             lan.join(std::min<W>(page_word(f, page, 0x14), W(lan.hosts().size() - 1u)));
             calls.feedback_440890(f, event);

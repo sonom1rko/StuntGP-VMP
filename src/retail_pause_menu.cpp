@@ -908,7 +908,9 @@ void submit_pause_menu_4473f0(PauseMenuDrawWorld &w)
             meter(w, read(w.detail), meter_x, as_float(0x4393999au));
     }
     const auto input = read(w.physical_input.token);
-    if (input != 0)
+    // NEW (requested): "PLAYER N PAUSE" only where several players share the
+    // screen (split views); a single view (one player, or a LAN race) has none.
+    if (input != 0 && read(w.split_setting) != 0u)
     {
         const auto kind = read(w.menu.physical_bindings[physical_slot(input)].kind);
         // 98+kind is a32-bit source address expression. The bounded105-entry

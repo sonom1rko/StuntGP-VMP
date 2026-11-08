@@ -133,7 +133,7 @@ std::u8string_view separator(const Language &); //": " (French " : ")
 std::u8string_view port_credit(const Language &, unsigned line);
 std::u8string_view presence_menu(const Language &);
 std::u8string_view presence_race(const Language &);
-// NEW (LAN): see Language::lan for the eleven strings.
+// NEW (LAN): see Language::lan for its strings.
 std::u8string_view lan_text(const Language &, unsigned index);
 // Short uppercase note for the pause panel (MIPMAPS: applies from the next
 // track); empty for every other row.

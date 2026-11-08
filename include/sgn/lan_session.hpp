@@ -1,11 +1,13 @@
 #pragma once
-// NEW (not in the 2001 game): two-player LAN races by input lockstep.
-// Both PCs run the whole race; only each player's controls travel, one record
-// per simulation step, applied LanSession::input_delay steps later on both
-// sides. The host chooses track and cars and sends the QUICK RACE roster,
-// the random seed; both start the race from the same step counter.
-// Plain UDP on one port, discovery by broadcast: the joining PC lists the
-// hosts that answer and the player picks one. Owner thread only.
+// NEW (not in the 2001 game): LAN races for two to four PCs by input lockstep.
+// Every PC runs the whole race; only each player's controls travel, one record
+// per simulation step, applied Session::input_delay steps later on every PC.
+// The host PC keeps a lobby (names, READY, QUICK RACE or TOURNAMENT); once all
+// are ready it chooses track and cars and sends the roster and the random seed;
+// all start the race from the same step counter. The joining PCs talk only to
+// the host, which passes every player's controls on to the others.
+// Plain UDP on one port; the joining PC lists the hosts that answer a
+// broadcast and the player picks one. Owner thread only.
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -16,6 +18,9 @@
 namespace sgn::lan
 {
 inline constexpr std::uint16_t port = 27315;
+inline constexpr unsigned max_players = 4;
+// The frontend modes a LAN game can run (5E3790).
+inline constexpr std::uint8_t quick_race = 6, tournament = 7;
 // One step of one player's controls: VehicleInput (10 bytes), control kind,
 // steering sensitivity and the 13-byte input profile the dispatch wrote.
 struct TickInput
@@ -32,17 +37,26 @@ enum class Role
 // A host that answered the discovery, as the joining PC lists it.
 struct HostEntry
 {
-    std::uint32_t id{};   // random per hosting, to merge the answers to both discovery addresses
-    std::string name;     // the host PC's name
-    std::string address;  // dotted IPv4
+    std::uint32_t id{};  // random per hosting, to merge the answers to both discovery addresses
+    std::string name;    // the host PC's name
+    std::string address; // dotted IPv4
+    unsigned players{};  // in its lobby, the host included
     std::array<std::uint8_t, 32> sockaddr{};
     unsigned sockaddr_size{};
     double last_seen{};
 };
+struct LobbyPlayer
+{
+    std::string name;
+    bool ready{}, present{true}; // present: false once a player left a running game
+};
+// Roster bytes: QUICK RACE 61C008..61C047 (64), TOURNAMENT 61C208..61C2D7 (0xD0).
+inline constexpr std::size_t roster_bytes = 0xd0;
 struct RaceSetup
 {
     std::uint32_t race_id{}, seed{};
-    std::array<std::uint8_t, 64> roster{}; // 61C008..61C047 as the host launched it
+    std::uint8_t kind{quick_race}, players{}, row{}; // row: the receiving PC's player
+    std::array<std::uint8_t, roster_bytes> roster{};
 };
 class Session
 {
@@ -52,7 +66,7 @@ class Session
 
     void start_host();
     void start_client();
-    void stop(); // says goodbye to the peer
+    void stop(); // says goodbye: a host closes the game for everyone
     void cancel()
     {
         cancelled_ = true;
@@ -65,10 +79,8 @@ class Session
     {
         return role_;
     }
-    bool connected() const noexcept
-    {
-        return connected_;
-    }
+    // Host: at least one player joined. Client: in a host's game.
+    bool connected() const noexcept;
     const std::string &local_address() const noexcept
     {
         return local_address_;
@@ -76,28 +88,65 @@ class Session
     // Receives every waiting packet; resends what still needs an answer.
     void poll();
 
-    // Client before connecting: the hosts heard in the last few seconds,
-    // in the order they first answered.
+    // ---- joining PC before it is in a game
+    // The hosts heard in the last few seconds, in the order they first answered.
     const std::vector<HostEntry> &hosts() const noexcept
     {
         return hosts_;
     }
-    // Client: ask that host to join; connected() once it welcomes us. A host
+    // Ask that host to join; connected() once it lists us in its lobby. A host
     // that does not answer within a few seconds puts the client back to the list.
     void join(std::size_t host_index);
     bool joining() const noexcept
     {
         return joining_ && !connected_;
     }
-    const std::string &peer_name() const noexcept
+    // The host closed the game (or went silent): back to the list.
+    bool host_left() const noexcept
     {
-        return peer_name_;
+        return host_left_;
     }
-    // This PC's name as hosts announce it.
+    const std::string &host_name() const noexcept
+    {
+        return host_name_;
+    }
+    // This PC's name as hosts and lobbies show it.
     static std::string machine_name();
 
-    // Host: publish the launched roster; starts its lockstep as row 0.
-    std::uint32_t host_publish_race(std::span<const std::uint8_t, 64> roster, std::uint32_t seed); // race id
+    // ---- lobby (host and joined PCs)
+    // Index 0 is the host, then the joined PCs in joining order (= race rows).
+    const std::vector<LobbyPlayer> &players() const noexcept
+    {
+        return players_;
+    }
+    unsigned local_index() const noexcept
+    {
+        return local_index_;
+    }
+    void set_ready(bool ready);
+    bool ready_here() const noexcept
+    {
+        return ready_;
+    }
+    std::uint8_t game_kind() const noexcept
+    {
+        return kind_;
+    }
+    void set_game_kind(std::uint8_t kind); // host, while the lobby is open
+    // Open: players may join and change READY. Closed once the host starts.
+    bool lobby_open() const noexcept
+    {
+        return lobby_open_;
+    }
+    // Host: two or more players and all of them READY.
+    bool all_ready() const noexcept;
+    void close_lobby(); // host
+    // Host: back to the lobby before the first race; everyone READY again.
+    void reopen_lobby();
+
+    // ---- races
+    // Host: send the launched roster (QUICK RACE 64 bytes or TOURNAMENT 0xD0).
+    std::uint32_t host_publish_race(std::uint8_t kind, std::span<const std::uint8_t> roster, std::uint32_t seed);
     // Client: a race the host launched, not yet taken.
     bool race_pending() const noexcept
     {
@@ -105,12 +154,17 @@ class Session
     }
     RaceSetup take_race();
 
-    // Lockstep, rows are the roster rows (0 host, 1 client).
-    void begin_race(std::uint32_t race_id, std::uint32_t seed, unsigned local_row, std::array<unsigned, 2> vehicles);
+    // Lockstep. Rows are the roster's human rows (= players()).
+    void begin_race(std::uint32_t race_id, std::uint32_t seed, unsigned local_row, unsigned rows,
+                    std::array<unsigned, max_players> vehicles);
     void end_race();
     bool race_active() const noexcept
     {
         return race_active_;
+    }
+    unsigned rows() const noexcept
+    {
+        return rows_;
     }
     std::uint32_t next_tick() const noexcept
     {
@@ -132,12 +186,12 @@ class Session
     {
         latest_local_ = input;
     }
-    // True when the peer's controls for next_tick() are here (or the peer has
-    // left the race, after which its last controls stay).
+    // True when every other row's controls for next_tick() are here (a row
+    // whose player left counts as here: its car gets no controls).
     bool ready() const noexcept;
-    // Controls of both rows for next_tick(); queues and sends the local
+    // Controls of every row for next_tick(); queues and sends the local
     // controls for next_tick()+input_delay, then advances the step.
-    std::array<TickInput, 2> consume();
+    std::array<TickInput, max_players> consume();
     // Desynchronisation check: a hash of the race state every 60 steps.
     void report_hash(std::uint32_t tick, std::uint64_t hash);
     std::uint32_t desyncs() const noexcept
@@ -148,46 +202,78 @@ class Session
     {
         return matches_;
     }
+    bool row_ended(unsigned row) const noexcept
+    {
+        return ended_[row];
+    }
 
     ~Session();
 
   private:
+    struct Peer // host: a joined PC
+    {
+        std::array<std::uint8_t, 32> address{};
+        unsigned size{};
+        double last_heard{};
+        std::optional<RaceSetup> publishing; // sent until it answers with that race's controls
+    };
     void open(std::uint16_t bind_port);
-    void send(const std::uint8_t *data, std::size_t size);
+    void send_to(const std::uint8_t *data, std::size_t size, const void *address, unsigned address_size);
+    void send_host(const std::uint8_t *data, std::size_t size);
+    void send_lobby();
     void send_inputs();
     void handle(const std::uint8_t *data, std::size_t size, const void *from, unsigned from_size);
+    void handle_inputs(const std::uint8_t *data, std::size_t size, unsigned from_row);
+    void drop_player(unsigned index, const char *why);
+    void lose_host(const char *why);
+    void compare_hash(unsigned row, std::uint32_t tick, std::uint64_t hash);
+    double silence_limit() const noexcept;
     static double now();
 
     Role role_{Role::none};
     std::intptr_t socket_{-1};
-    std::array<std::uint8_t, 32> peer_{}; // sockaddr storage
-    unsigned peer_size_{};
     bool connected_{}, cancelled_{};
     std::string local_address_;
-    double last_heard_{}, last_hello_{}, last_race_send_{}, join_started_{};
-    std::vector<HostEntry> hosts_;
-    bool joining_{};
-    std::array<std::uint8_t, 32> join_target_{};
-    unsigned join_target_size_{};
-    std::uint32_t host_id_{};
-    std::string peer_name_;
+    double last_hello_{}, last_lobby_{}, last_send_{}, join_started_{}, host_heard_{};
 
-    std::optional<RaceSetup> pending_;     // client: received, not taken
-    std::optional<RaceSetup> publishing_;  // host: sent until the client answers
+    // client
+    std::vector<HostEntry> hosts_;
+    bool joining_{}, host_left_{};
+    std::array<std::uint8_t, 32> host_address_{};
+    unsigned host_address_size_{};
+    std::string host_name_;
+    std::optional<RaceSetup> pending_;
     std::uint32_t next_race_id_{1};
 
-    bool race_active_{}, peer_ended_{};
+    // host
+    std::uint32_t host_id_{};
+    std::vector<Peer> peers_; // peers_[i] is players_[i + 1]
+
+    // lobby
+    std::vector<LobbyPlayer> players_;
+    unsigned local_index_{};
+    bool ready_{}, lobby_open_{};
+    std::uint8_t kind_{quick_race};
+
+    // lockstep
+    bool race_active_{};
     std::uint32_t race_id_{}, seed_{}, tick_{};
-    unsigned local_row_{};
-    std::array<unsigned, 2> vehicles_{};
-    TickInput latest_local_{}, last_remote_{};
+    unsigned local_row_{}, rows_{};
+    std::array<unsigned, max_players> vehicles_{};
+    std::array<bool, max_players> ended_{};
+    TickInput latest_local_{};
+    std::array<TickInput, max_players> last_{};
     static constexpr std::size_t ring = 256;
-    std::array<TickInput, ring> local_{}, remote_{};
-    std::array<std::uint32_t, ring> remote_tick_{}; // tick+1 stored in the slot, 0 = empty
-    std::uint32_t remote_race_{}, sent_until_{};
-    std::array<std::uint64_t, 64> local_hash_{}, remote_hash_{};
-    std::array<std::uint32_t, 64> local_hash_tick_{}, remote_hash_tick_{};
-    std::uint32_t desyncs_{}, matches_{}, last_checked_{};
+    std::array<std::array<TickInput, ring>, max_players> inputs_{};
+    std::array<std::array<std::uint32_t, ring>, max_players> input_tick_{}; // tick+1 in the slot, 0 = empty
+    std::array<std::uint32_t, max_players> newest_{};                       // newest tick+1 known per row
+    std::uint32_t inputs_race_{};
+    std::array<std::uint64_t, 64> local_hash_{};
+    std::array<std::uint32_t, 64> local_hash_tick_{};
+    std::array<std::array<std::uint64_t, 64>, max_players> remote_hash_{};
+    std::array<std::array<std::uint32_t, 64>, max_players> remote_hash_tick_{};
+    std::array<std::uint32_t, max_players> last_checked_{};
+    std::uint32_t desyncs_{}, matches_{};
 };
 Session &session();
 } // namespace sgn::lan

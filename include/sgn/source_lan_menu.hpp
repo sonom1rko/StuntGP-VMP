@@ -14,9 +14,13 @@ void refresh_lan_texts(FrontendState &);
 // The multiplayer page rows: QUICK RACE and TOURNAMENT (selectable with at
 // least two controllers here), HOST LAN, JOIN LAN; points the page descriptor
 // 488168 at them.
+// The LAN page (lan_wait_page_kind): on a joining PC the list of hosts, then
+// for every PC in a game the lobby (mode, players, READY), and between races
+// the players while the host chooses.
 void prepare_lan_multi_rows(FrontendState &);
-// A physical input slot no local controller uses, for the other PC's player.
-std::uint32_t lan_remote_slot(std::uint32_t local_slot) noexcept;
+// The physical input slot of a LAN race row: this PC's player keeps its own,
+// the other PCs' players take the slots 1..4 it does not use, in row order.
+std::uint32_t lan_player_slot(unsigned row, unsigned local_row, std::uint32_t local_slot) noexcept;
 std::uint32_t create_frontend_lan_wait_page(FrontendState &, std::uint32_t music_key);
 std::uint32_t dispatch_frontend_lan_wait_page(FrontendState &, std::uint32_t page, std::uint32_t event,
                                               SourceNavigationPageServices &, CampaignScoreMusic &,
