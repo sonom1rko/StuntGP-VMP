@@ -123,7 +123,11 @@ SdlWindow::SdlWindow(const char *title, int width, int height, std::uint64_t fla
     window_ = SDL_CreateWindow(title, width, height, SDL_WindowFlags(flags));
     if (!window_)
         throw SdlError(std::string("SDL_CreateWindow: ") + SDL_GetError());
+#if !defined(__ANDROID__)
+    // NEW, Android port: not there, where text input opens the on-screen keyboard over the game
+    // (the game's own pages choose letters; a hardware keyboard still sends its keys).
     SDL_StartTextInput(window_);
+#endif
 }
 SdlWindow::~SdlWindow()
 {

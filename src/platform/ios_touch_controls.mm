@@ -1,35 +1,20 @@
 // NEW, iOS port: see include/sgn/platform/ios_touch_controls.hpp.
 #import <UIKit/UIKit.h>
 #include "sgn/platform/ios_touch_controls.hpp"
-#include "sgn/platform/touch_controls_state.hpp"
+#include "sgn/platform/touch_controls.hpp"
 #include <array>
 #include <vector>
 
 namespace
 {
-struct KeyState
-{
-    std::array<unsigned char, SDL_SCANCODE_COUNT> fingers{}; // fingers holding each key
-    std::array<unsigned char, SDL_SCANCODE_COUNT> presses{};
-};
-KeyState &keys()
-{
-    static KeyState state;
-    return state;
-}
+namespace touch = sgn::platform::touch;
 void press(SDL_Scancode key)
 {
-    auto &k = keys();
-    if (k.fingers[key] < 10)
-        ++k.fingers[key];
-    if (k.presses[key] < 8)
-        ++k.presses[key];
+    touch::press(key);
 }
 void release(SDL_Scancode key)
 {
-    auto &k = keys();
-    if (k.fingers[key] > 0)
-        --k.fingers[key];
+    touch::release(key);
 }
 } // namespace
 
@@ -65,32 +50,8 @@ void release(SDL_Scancode key)
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _controls = [NSMutableArray array];
         _held = [NSMapTable strongToStrongObjectsMapTable];
-        // Race: stunts, throttle (large) and brake on the left; steering on the right; pause at the top
-        // centre, turbo at the top right. Menus: the D-pad on the left, back at the top centre, OK on the
-        // right. Places as fractions of the safe area (the player's own sketch) plus offsets in points.
-        const struct
-        {
-            SDL_Scancode key;
-            const char *symbol;
-            BOOL race;
-            NSInteger group;
-            CGFloat fx, fy, dx, dy, radius;
-        } layout[] = {
-            {SDL_SCANCODE_LSHIFT, "sparkles", YES, 0, 0.17, 0.10, 0, 0, 34},
-            {SDL_SCANCODE_UP, "pedal.accelerator.fill", YES, 0, 0.15, 0.42, 0, 0, 62},
-            {SDL_SCANCODE_DOWN, "pedal.brake.fill", YES, 0, 0.31, 0.72, 0, 0, 46},
-            {SDL_SCANCODE_LEFT, "arrowtriangle.left.fill", YES, 1, 0.68, 0.58, 0, 0, 52},
-            {SDL_SCANCODE_RIGHT, "arrowtriangle.right.fill", YES, 1, 0.90, 0.62, 0, 0, 52},
-            {SDL_SCANCODE_ESCAPE, "pause.fill", YES, 0, 0.56, 0.20, 0, 0, 30},
-            {SDL_SCANCODE_LCTRL, "bolt.fill", YES, 0, 0.92, 0.12, 0, 0, 38},
-            {SDL_SCANCODE_UP, "arrowtriangle.up.fill", NO, 2, 0.18, 0.58, 0, -64, 34},
-            {SDL_SCANCODE_DOWN, "arrowtriangle.down.fill", NO, 2, 0.18, 0.58, 0, 64, 34},
-            {SDL_SCANCODE_LEFT, "arrowtriangle.left.fill", NO, 2, 0.18, 0.58, -64, 0, 34},
-            {SDL_SCANCODE_RIGHT, "arrowtriangle.right.fill", NO, 2, 0.18, 0.58, 64, 0, 34},
-            {SDL_SCANCODE_ESCAPE, "arrow.uturn.backward", NO, 0, 0.54, 0.16, 0, 0, 32},
-            {SDL_SCANCODE_RETURN, "checkmark", NO, 0, 0.78, 0.60, 0, 0, 46},
-        };
-        for (const auto &l : layout)
+        // The buttons and their places: touch_controls.hpp (shared with Android).
+        for (const auto &l : touch::layout())
         {
             SGNTouchControl *c = [SGNTouchControl new];
             c.key = l.key;
@@ -242,7 +203,6 @@ namespace
 {
 SGNTouchControlsView *overlay;
 SDL_Window *game_window;
-bool controller_in_use = false;
 // The view the controls go on: SDL's current view of the game's window (SDL replaces it, for
 // instance when the renderer creates its Metal view).
 UIView *current_host()
@@ -250,19 +210,6 @@ UIView *current_host()
     UIWindow *ui = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(game_window),
                                                                SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr);
     return ui.rootViewController.view ?: ui;
-}
-// A controller in use hides the controls; a finger on the screen brings them back.
-bool SDLCALL watch_use(void *, SDL_Event *e)
-{
-    switch (e->type)
-    {
-    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
-    case SDL_EVENT_JOYSTICK_HAT_MOTION:
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: controller_in_use = true; break; // not axes: triggers rest at -32768
-    case SDL_EVENT_FINGER_DOWN: controller_in_use = false; break;
-    default: break;
-    }
-    return true;
 }
 } // namespace
 void install_touch_controls(SDL_Window *window)
@@ -276,20 +223,7 @@ void install_touch_controls(SDL_Window *window)
     overlay = [[SGNTouchControlsView alloc] initWithFrame:host.bounds];
     [host addSubview:overlay];
     [overlay setNeedsLayout];
-    SDL_AddEventWatch(watch_use, nullptr);
     update_touch_controls_visibility();
-}
-bool touch_key_held(SDL_Scancode key) noexcept
-{
-    return key < SDL_SCANCODE_COUNT && keys().fingers[key] != 0;
-}
-unsigned take_touch_presses(SDL_Scancode key) noexcept
-{
-    if (key >= SDL_SCANCODE_COUNT)
-        return 0;
-    const unsigned n = keys().presses[key];
-    keys().presses[key] = 0;
-    return n;
 }
 void update_touch_controls_visibility() noexcept
 {
@@ -310,9 +244,9 @@ void update_touch_controls_visibility() noexcept
         overlay.frame = overlay.superview.bounds;
     [overlay layoutIfNeeded];
     // The race buttons while a race runs (not paused), the menu buttons otherwise.
-    [overlay setRace:touch_race_frame];
-    touch_race_frame = false;
-    const bool controller = controller_in_use && SDL_HasJoystick();
+    touch::update();
+    [overlay setRace:touch::race_layout()];
+    const bool controller = touch::hidden();
     if (overlay.hidden == controller)
         return;
     if (controller)

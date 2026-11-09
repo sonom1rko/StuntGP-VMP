@@ -3,8 +3,14 @@
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include "sgn/platform/ios_touch_controls.hpp"
-#include "sgn/platform/touch_controls_state.hpp"
+#define SGN_TOUCH_CONTROLS 1
 #endif
+#elif defined(__ANDROID__)
+#define SGN_TOUCH_CONTROLS 1
+#endif
+#if SGN_TOUCH_CONTROLS
+#include "sgn/platform/touch_controls.hpp"
+#include "sgn/platform/touch_controls_state.hpp"
 #endif
 #include <array>
 #include "sgn/platform/sdl3_runtime.hpp"
@@ -197,10 +203,10 @@ SdlMenuKeyboardAcquisition::SdlMenuKeyboardAcquisition()
     : thread_(std::hash<std::thread::id>{}(std::this_thread::get_id()))
 {
 }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if SGN_TOUCH_CONTROLS
 namespace
 {
-// NEW, iOS port: the game samples the keyboard state once per frame, so a key pressed and released
+// NEW, iOS and Android ports: the game samples the keyboard state once per frame, so a key pressed and released
 // between two reads (a tap on an iOS keyboard, or the ones the simulator sends) would be lost. Each
 // press is queued and read as one frame pressed, then released for a few frames (the menus skip a
 // press that follows another too closely), so every press counts.
@@ -232,18 +238,22 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
         throw FormatError("keyboard acquisition requires the event-pump thread");
     int count = 0;
     const bool *keys = SDL_GetKeyboardState(&count);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if SGN_TOUCH_CONTROLS
     static const bool watching = SDL_AddEventWatch(queue_key, nullptr);
     (void)watching;
     static std::array<bool, SDL_SCANCODE_COUNT> merged{}, touched{};
     auto &presses = key_presses();
-    ios::update_touch_controls_visibility();
+#if defined(__ANDROID__)
+    touch::update(); // the Android view reads the layout and visibility from here
+#else
+    ios::update_touch_controls_visibility(); // calls touch::update()
+#endif
     for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
     {
-        // The touch controls hold keys too (ios_touch_controls.hpp); their taps queue like key presses.
+        // The touch controls hold keys too (touch_controls.hpp); their taps queue like key presses.
         const auto key = SDL_Scancode(i);
-        presses.pending[i] = std::uint8_t(std::min(8u, presses.pending[i] + ios::take_touch_presses(key)));
-        touched[i] = ios::touch_key_held(key);
+        presses.pending[i] = std::uint8_t(std::min(8u, presses.pending[i] + touch::take_presses(key)));
+        touched[i] = touch::held(key);
         const bool held = (keys && int(i) < count && keys[i]) || touched[i];
         bool down = held;
         if (presses.gap[i] != 0)
@@ -268,7 +278,7 @@ void SdlMenuKeyboardAcquisition::acquire_45ec00(std::span<std::uint8_t, 256> sta
                                       SDL_GetKeyFromScancode(SDL_Scancode(scancode), SDL_KMOD_NONE, false));
                               }};
     fill_virtual_key_state(state, snapshot);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if SGN_TOUCH_CONTROLS
     // A touch button also holds the key the player chose for its race action (touch_controls_state.hpp).
     for (std::size_t i = 0; i < SDL_SCANCODE_COUNT; ++i)
         if (touched[i])

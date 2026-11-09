@@ -82,9 +82,10 @@ std::uint32_t Win32MenuDirectInputStartup::initialize_4249b0()
 const MenuDirectInputRegistry &Win32MenuDirectInputStartup::registry_for_acquisition() const
 {
     require(impl_->entered && !impl_->closed, "DirectInput acquisition requested outside the initialized source lifetime");
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    // NEW, iOS port: GameController connects controllers a moment after launch, after the
-    // startup enumeration (4249E0); the ones that arrive later get the records it gives at startup.
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    // NEW, iOS and Android ports: controllers connect a moment after launch (GameController) or at
+    // any time (Bluetooth), after the startup enumeration (4249E0); the ones that arrive later get
+    // the records it gives at startup.
     if (auto &s = *impl_; s.devices)
     {
         static unsigned frames = 0;

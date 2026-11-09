@@ -4,6 +4,11 @@ set(SGN_IOS OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   set(SGN_IOS ON)
 endif()
+# NEW, Android port: cross builds (iOS, Android) take the shaders of a macOS build, whose tools run on the Mac.
+set(SGN_CROSS_SHADERS OFF)
+if(SGN_IOS OR ANDROID)
+  set(SGN_CROSS_SHADERS ON)
+endif()
 # Fase 3 (porting macOS/Linux): lo strato piattaforma su SDL3, solo fuori da Windows.
 # La build Windows non include questo file: Win32, XAudio2 e DirectInput restano come sono.
 # macOS: brew install sdl3. Linux: l'immagine tools/porting/linux-baseline.Dockerfile compila
@@ -106,8 +111,12 @@ endif()
 add_library(sgn_platform_sdl3_input STATIC src/platform/sdl3_input.cpp src/menu_keyboard_acquisition.cpp
   src/menu_directinput_acquisition.cpp src/menu_input_producer.cpp)
 target_link_libraries(sgn_platform_sdl3_input PUBLIC sgn_platform_sdl3)
+if(SGN_IOS OR ANDROID)
+  # NEW, iOS and Android ports: the on-screen touch controls (buttons, layouts, key state), read with the keyboard.
+  target_sources(sgn_platform_sdl3_input PRIVATE src/platform/touch_controls.cpp)
+endif()
 if(SGN_IOS)
-  # NEW, iOS port: the on-screen touch controls (UIKit), read with the keyboard.
+  # The iOS view (UIKit).
   target_sources(sgn_platform_sdl3_input PRIVATE src/platform/ios_touch_controls.mm)
   set_source_files_properties(src/platform/ios_touch_controls.mm PROPERTIES LANGUAGE CXX
     COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
@@ -130,10 +139,11 @@ if(BUILD_TESTING)
 endif()
 # NEW, iOS port: Metal only (no Vulkan SDK on iOS). The shaders are the ones a macOS build generated
 # (SGN_HOST_SHADER_DIR = <macOS build>/shaders): their tools run on the Mac, not on the iPhone.
-if(SGN_IOS)
-  set(SGN_HOST_SHADER_DIR "" CACHE PATH "shaders/ of a macOS build of this tree (iOS cross build)")
+if(SGN_CROSS_SHADERS)
+  set(SGN_HOST_SHADER_DIR "" CACHE PATH "shaders/ of a macOS build of this tree (iOS or Android cross build)")
   if(NOT EXISTS "${SGN_HOST_SHADER_DIR}/sgn_polygon_vs_msl.h")
-    message(FATAL_ERROR "iOS: set SGN_HOST_SHADER_DIR to the shaders folder of a macOS build (see tools/porting/build_ios.sh).")
+    message(FATAL_ERROR "Set SGN_HOST_SHADER_DIR to the shaders folder of a macOS build "
+                        "(see tools/porting/build_ios.sh, build_android.sh).")
   endif()
 endif()
 # Fase 4.2: the Vulkan 1.3 rendering backend (docs/FASE4-PROPOSTA.md). macOS: brew install molten-vk
@@ -147,7 +157,7 @@ if(NOT Vulkan_FOUND AND NOT SGN_IOS)
 endif()
 # Fase 4.4/4.7: one shader source. The HLSL lives in host_shader_text.hpp, shared with the D3D12 code;
 # sgn_shader_text writes each variant and glslang's HLSL front end compiles it to SPIR-V.
-if(SGN_IOS)
+if(SGN_CROSS_SHADERS)
   set(sgn_shader_dir ${SGN_HOST_SHADER_DIR})
   add_custom_target(sgn_polygon_shaders)
 else()
@@ -204,7 +214,7 @@ foreach(variant post_fxaa post_bloom post_fxaa_bloom)
   sgn_shader_stage(${variant} composite frag sgn_${variant}_ps --shift-sampler-binding 2)
 endforeach()
 add_custom_target(sgn_polygon_shaders DEPENDS ${sgn_shader_headers})
-endif() # NOT SGN_IOS: shader generation
+endif() # NOT SGN_CROSS_SHADERS: shader generation
 if(NOT SGN_IOS)
 add_library(sgn_render_vulkan STATIC src/render/vulkan_backend.cpp src/render/vma_implementation.cpp)
 target_link_libraries(sgn_render_vulkan PUBLIC project_options sgn_platform_sdl3 Vulkan::Vulkan polygon_plan

@@ -4,7 +4,19 @@ include_guard(GLOBAL)
 # sources those libraries hold are one list, and the libraries the portable build already has are
 # reused. The two lists are what the linker takes for src/main_portable.cpp: a source that is not
 # reached is not listed. Static cycles (race_session and its children) need a group on GNU ld.
-add_executable(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.cpp src/platform/win32_crt_compat.cpp
+# NEW, Android port: there the game is libmain.so, which SDL's Java activity (SDLActivity) loads and starts.
+macro(sgn_game_target name)
+  if(ANDROID)
+    add_library(${name} SHARED ${ARGN})
+    set_target_properties(${name} PROPERTIES OUTPUT_NAME main)
+    target_link_libraries(${name} PRIVATE android log)
+    # The JNI entry points of the touch controls' Android view (TouchControls.java), in the library itself.
+    target_sources(${name} PRIVATE src/platform/android_touch_controls.cpp)
+  else()
+    add_executable(${name} ${ARGN})
+  endif()
+endmacro()
+sgn_game_target(StuntGP src/main_portable.cpp src/platform/sdl3_source_messages.cpp src/platform/win32_crt_compat.cpp
   src/font_material_d3d12.cpp
   src/gpu_world_submission.cpp
   src/gpu_world_unavailable.cpp
@@ -574,8 +586,8 @@ else()
   target_link_libraries(StuntGP PRIVATE project_options -Wl,--start-group ${sgn_game_libraries} -Wl,--end-group)
 endif()
 # Discord Rich Presence: an empty id leaves it out at run time.
-if(SGN_IOS)
-  set(SGN_DISCORD_CLIENT_ID "" CACHE STRING "Discord application id for Rich Presence") # no Discord app on iOS
+if(SGN_IOS OR ANDROID)
+  set(SGN_DISCORD_CLIENT_ID "" CACHE STRING "Discord application id for Rich Presence") # no Discord on phones
 else()
   set(SGN_DISCORD_CLIENT_ID "1567966717899178024" CACHE STRING "Discord application id for Rich Presence")
 endif()

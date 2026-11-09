@@ -2227,6 +2227,7 @@ class WindowBackend final : public IRenderBackend
     VkSwapchainKHR swapchain_{};
     VkFormat format_{};
     VkExtent2D extent_{}, frame_extent_{};
+    bool compositor_rotates_{}; // NEW, Android port: identity images on a rotated surface (create_swapchain)
     bool vsync_{true};
     std::vector<VkImage> images_;
     std::vector<VkImageView> views_;
@@ -2268,6 +2269,18 @@ class WindowBackend final : public IRenderBackend
         if (extent.width == UINT32_MAX)
             extent = {std::clamp(wanted.width, caps.minImageExtent.width, caps.maxImageExtent.width),
                       std::clamp(wanted.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
+        // NEW, Android port: a phone held in landscape reports its surface (already the size the player
+        // sees) with a 90 or 270 degree transform from the panel's own orientation. The game does not
+        // turn its drawing: the images keep the identity transform and the system's compositor turns
+        // them, as on a desktop, where the transform is always the identity.
+        auto transform = caps.currentTransform;
+        if ((transform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)) &&
+            (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
+        {
+            transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        }
+        // Android then calls every frame suboptimal (the transform differs from the surface's): expected.
+        compositor_rotates_ = transform != caps.currentTransform;
         if (extent.width == 0 || extent.height == 0)
         {
             extent_ = extent;
@@ -2285,7 +2298,7 @@ class WindowBackend final : public IRenderBackend
             throw VulkanError("the display cannot receive copies (surface presentation)");
         info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        info.preTransform = caps.currentTransform;
+        info.preTransform = transform;
         info.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
                                   ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                                   : VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha &
@@ -2354,7 +2367,7 @@ class WindowBackend final : public IRenderBackend
             return false;
         }
         if (acquired == VK_SUBOPTIMAL_KHR)
-            stale_ = true; // still presentable; recreate after this frame
+            stale_ = stale_ || !compositor_rotates_; // still presentable; recreate after this frame
         else
             check(acquired, "vkAcquireNextImageKHR");
         return true;
@@ -2371,8 +2384,10 @@ class WindowBackend final : public IRenderBackend
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &image_;
         const auto presented = vkQueuePresentKHR(c_.queue, &present);
-        if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
+        if (presented == VK_ERROR_OUT_OF_DATE_KHR || (presented == VK_SUBOPTIMAL_KHR && !compositor_rotates_))
             stale_ = true;
+        else if (presented == VK_SUBOPTIMAL_KHR)
+            ; // the compositor turns the images (create_swapchain)
         else
             check(presented, "vkQueuePresentKHR");
         frame_ = (frame_ + 1) % Frames::count;

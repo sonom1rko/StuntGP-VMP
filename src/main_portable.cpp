@@ -29,7 +29,16 @@
 #include <SDL3/SDL_main.h> // NEW, iOS port: main runs inside UIKit's application (SDL_RunApp)
 #include "sgn/platform/ios_touch_controls.hpp"
 #include "sgn/lan_session.hpp"
+#define SGN_MOBILE 1
 #endif
+#elif defined(__ANDROID__)
+#include <SDL3/SDL_main.h> // NEW, Android port: main is SDL_main in libmain.so, started by SDLActivity
+#include "sgn/lan_session.hpp"
+#include <android/log.h>
+#include <fstream>
+#include <thread>
+#include <unistd.h>
+#define SGN_MOBILE 1
 #endif
 #include <bit>
 #include <chrono>
@@ -372,6 +381,78 @@ std::filesystem::path app_bundle_root()
     }
     return root;
 }
+#elif defined(__ANDROID__)
+// NEW, Android port: what the game writes on stdout and stderr (errors, LAN reports) goes to the
+// system log (adb logcat -s StuntGP), one line at a time.
+void route_output_to_logcat()
+{
+    static int pipe_ends[2];
+    if (::pipe(pipe_ends) != 0)
+        return;
+    ::dup2(pipe_ends[1], STDOUT_FILENO);
+    ::dup2(pipe_ends[1], STDERR_FILENO);
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::thread([] {
+        std::string line;
+        char buffer[512];
+        for (ssize_t n; (n = ::read(pipe_ends[0], buffer, sizeof buffer)) > 0;)
+            for (ssize_t i = 0; i < n; ++i)
+                if (buffer[i] == '\n')
+                {
+                    __android_log_write(ANDROID_LOG_INFO, "StuntGP", line.c_str());
+                    line.clear();
+                }
+                else
+                    line += buffer[i];
+    }).detach();
+}
+// NEW, Android port: the retail data travels in the APK's assets (data/..., listed in data.list with the
+// APK's build id first), but the game reads files: the game folder is the app's internal storage
+// (files/StuntGP), and the data is copied there at the first start and after every new APK.
+std::filesystem::path app_bundle_root()
+{
+    const char *internal = SDL_GetAndroidInternalStoragePath();
+    if (!internal)
+        return {};
+    const auto root = std::filesystem::path(internal) / "StuntGP";
+    const auto read_asset = [](const std::string &name) {
+        std::string bytes;
+        if (SDL_IOStream *in = SDL_IOFromFile(name.c_str(), "rb"))
+        {
+            char buffer[1 << 16];
+            for (std::size_t n; (n = SDL_ReadIO(in, buffer, sizeof buffer)) != 0;)
+                bytes.append(buffer, n);
+            SDL_CloseIO(in);
+        }
+        return bytes;
+    };
+    std::istringstream list(read_asset("data.list"));
+    std::string build;
+    if (!std::getline(list, build) || build.empty())
+        return {}; // no data in this APK
+    const auto stamp = root / "data/.apk-build";
+    {
+        std::ifstream old(stamp);
+        std::string copied;
+        if (std::getline(old, copied) && copied == build && std::filesystem::exists(root / "data/retail/wads"))
+            return root;
+    }
+    SDL_Log("StuntGP: copying the game data out of the APK");
+    std::error_code ignored;
+    std::filesystem::remove_all(root / "data", ignored);
+    for (std::string name; std::getline(list, name);)
+    {
+        if (name.empty())
+            continue;
+        const auto target = root / name;
+        std::filesystem::create_directories(target.parent_path());
+        const auto bytes = read_asset(name);
+        std::ofstream(target, std::ios::binary).write(bytes.data(), std::streamsize(bytes.size()));
+    }
+    std::ofstream(stamp) << build << '\n';
+    return root;
+}
 #elif defined(__APPLE__)
 // Inside StuntGP.app the retail data is in Contents/Resources and the app must stay as signed, so the
 // game folder is Application Support: everything the game writes lands there, and a link in it leads to
@@ -408,7 +489,7 @@ std::filesystem::path find_root()
             throw std::runtime_error("data/retail/wads not found in SGN_GAME_ROOT");
         return root;
     }
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
     if (auto root = app_bundle_root(); !root.empty())
         return root;
 #endif
@@ -566,6 +647,9 @@ int main(int argc, char **argv)
 {
     try
     {
+#if defined(__ANDROID__)
+        route_output_to_logcat();
+#endif
         App app;
         app.root = find_root();
         std::filesystem::current_path(app.root); // the source's relative paths start in the game folder
@@ -574,8 +658,8 @@ int main(int argc, char **argv)
             command_line += (i > 1 ? " " : "") + std::string(argv[i]);
         sgn::host_wide::configure({});
         configure_graphics(app);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-        // NEW, iOS port: the game is landscape only (Info.plist too), so SDL sizes the window that way.
+#if SGN_MOBILE
+        // NEW, iOS and Android ports: the game is landscape only (Info.plist, AndroidManifest.xml too).
         SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
         platform::SdlRuntime video(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
@@ -591,16 +675,19 @@ int main(int argc, char **argv)
                                   render::window_flags() | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         SDL_RaiseWindow(window.native()); // the focus event starts the passes (active word 61C374)
         platform::SdlWindowMessageLoop loop(window);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if SGN_MOBILE
         {
             // NEW, iOS port: UIKit gives the window its focus while SDL creates it, before this loop
-            // translates events; the focus event that starts the passes is sent again for the loop.
+            // translates events; the focus event that starts the passes is sent again for the loop
+            // (Android likewise: its window exists before the loop).
             SDL_Event focus{};
             focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
             focus.window.windowID = SDL_GetWindowID(window.native());
             SDL_PushEvent(&focus);
+#if defined(__APPLE__)
             platform::ios::install_touch_controls(window.native()); // NEW, iOS port: on-screen controls
-            // NEW, iOS port: iOS suspends the app in the background; in a LAN race the host is told at once.
+#endif
+            // NEW: iOS and Android suspend the app in the background; in a LAN race the host is told at once.
             SDL_AddEventWatch(
                 [](void *, SDL_Event *event) {
                     if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND)
@@ -633,9 +720,10 @@ int main(int argc, char **argv)
         app.binding.reset();
         app.source_application_core.reset(); // source GPU/input borrowers before Renderer
         app.renderer.reset();
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if SGN_MOBILE
         // NEW, iOS port: once main returns, UIKit keeps the app running on a black screen;
-        // EXIT in the main menu closes it as on the desktop.
+        // EXIT in the main menu closes it as on the desktop. Android keeps the process (and its
+        // static state) for the next start: it ends here too.
         std::exit(result);
 #endif
         return result;

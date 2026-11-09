@@ -119,7 +119,7 @@ void record(const char *stage, std::chrono::steady_clock::time_point start,
     auto &s = state();
     if (!s.enabled)
         return;
-    const auto nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+    const std::int64_t nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
     try
     {
         const std::lock_guard lock(s.mutex);
