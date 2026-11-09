@@ -309,7 +309,10 @@ class Session
     std::uint32_t own_from_{};
     std::uint32_t host_seen_tick_{};
     bool await_away_ack_{}; // it told the host it was away: wait until the host says so
+    std::uint32_t away_floor_{}; // its controls went up to this step (tick+1) when it went away
+    double last_notice_{};
     void went_away();
+    void send_away_notice();
     std::string local_address_;
     double last_hello_{}, last_lobby_{}, last_send_{}, join_started_{}, host_heard_{}, last_poll_{};
 

@@ -447,8 +447,15 @@ std::filesystem::path app_bundle_root()
             continue;
         const auto target = root / name;
         std::filesystem::create_directories(target.parent_path());
-        const auto bytes = read_asset(name);
-        std::ofstream(target, std::ios::binary).write(bytes.data(), std::streamsize(bytes.size()));
+        // In blocks: the music files are tens of megabytes each.
+        SDL_IOStream *in = SDL_IOFromFile(name.c_str(), "rb");
+        if (!in)
+            continue;
+        std::ofstream out(target, std::ios::binary);
+        char buffer[1 << 16];
+        for (std::size_t n; (n = SDL_ReadIO(in, buffer, sizeof buffer)) != 0;)
+            out.write(buffer, std::streamsize(n));
+        SDL_CloseIO(in);
     }
     std::ofstream(stamp) << build << '\n';
     return root;

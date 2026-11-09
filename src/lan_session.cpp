@@ -667,6 +667,8 @@ void Session::poll()
     }
     if (race_active_ && t - last_send_ > 0.05)
         send_inputs(); // keeps the controls flowing while a step waits
+    if (role_ == Role::client && race_active_ && connected_ && await_away_ack_ && t - last_notice_ > 0.25)
+        send_away_notice();
 }
 void Session::handle(const std::uint8_t *data, std::size_t size, const void *from, unsigned from_size)
 {
@@ -737,8 +739,10 @@ void Session::handle(const std::uint8_t *data, std::size_t size, const void *fro
             handle_inputs(data, size, index);
         else if (type == race_end && size >= 10 && race_active_ && get32(data + 6) == race_id_ && index < max_players)
             ended_[index] = true;
+        // A late notice, older than controls already taken from that PC, is not a new absence.
         else if (type == away_notice && size >= 14 && race_active_ && get32(data + 6) == race_id_ &&
-                 !peers_[index - 1].away && peers_[index - 1].next != 0)
+                 !peers_[index - 1].away && peers_[index - 1].next != 0 && index < max_players &&
+                 get32(data + 10) >= newest_[index])
         {
             peers_[index - 1].away = true;
             peers_[index - 1].floor = get32(data + 10);
@@ -1138,10 +1142,18 @@ void Session::went_away()
 {
     own_from_ = UINT32_MAX;
     await_away_ack_ = true;
+    away_floor_ = outgoing_newest_;
+    send_away_notice();
+}
+// Sent again (poll) until the host says it races on without this PC: a lost notice would otherwise
+// leave this PC waiting for the host's decision on its own controls for the rest of the race.
+void Session::send_away_notice()
+{
+    last_notice_ = now();
     std::uint8_t packet[14];
     const auto n = header(packet, away_notice);
     put32(packet + n, race_id_);
-    put32(packet + n + 4, outgoing_newest_);
+    put32(packet + n + 4, away_floor_);
     for (int i = 0; i < 3; ++i)
         send_host(packet, sizeof packet);
 }

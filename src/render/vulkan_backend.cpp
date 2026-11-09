@@ -2234,6 +2234,7 @@ class WindowBackend final : public IRenderBackend
     std::vector<VkSemaphore> finished_; // one per swapchain image: presentation may still use it
     std::uint32_t frame_{}, image_{};
     bool recording_{}, gamma_{}, stale_{};
+    bool surface_lost_{}; // NEW, Android port: the system took the window's surface (the app left the screen)
     RenderSurface destination_{};
 
     void release_swapchain()
@@ -2339,10 +2340,36 @@ class WindowBackend final : public IRenderBackend
                 return wanted;
         return VK_PRESENT_MODE_FIFO_KHR;
     }
+    void create_surface()
+    {
+        bool created = SDL_Vulkan_CreateSurface(window_, c_.instance, nullptr, &surface_);
+#if defined(__ANDROID__)
+        // NEW, Android port: the window has a surface only while the app is on screen; started just
+        // after the phone woke, or back from the background, the game waits for it.
+        for (; !created; created = SDL_Vulkan_CreateSurface(window_, c_.instance, nullptr, &surface_))
+        {
+            SDL_PumpEvents(); // the events stay queued for the game's loop
+            SDL_Delay(50);
+        }
+#endif
+        if (!created)
+            throw VulkanError(std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError());
+    }
     void recreate(RenderExtent wanted)
     {
         vkDeviceWaitIdle(c_.device);
         release_swapchain();
+        if (surface_lost_)
+        {
+            // A new surface, and a swapchain made from scratch (the old one belonged to the lost surface).
+            if (swapchain_)
+                vkDestroySwapchainKHR(c_.device, swapchain_, nullptr);
+            swapchain_ = VK_NULL_HANDLE;
+            SDL_Vulkan_DestroySurface(c_.instance, surface_, nullptr);
+            surface_ = VK_NULL_HANDLE;
+            create_surface();
+            surface_lost_ = false;
+        }
         create_swapchain(wanted);
         stale_ = false;
     }
@@ -2361,8 +2388,9 @@ class WindowBackend final : public IRenderBackend
     {
         const auto acquired = vkAcquireNextImageKHR(c_.device, swapchain_, UINT64_MAX, frames_.acquired[frame_],
                                                     VK_NULL_HANDLE, &image_);
-        if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
+        if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_ERROR_SURFACE_LOST_KHR)
         {
+            surface_lost_ = surface_lost_ || acquired == VK_ERROR_SURFACE_LOST_KHR;
             stale_ = true;
             return false;
         }
@@ -2384,7 +2412,9 @@ class WindowBackend final : public IRenderBackend
         present.pSwapchains = &swapchain_;
         present.pImageIndices = &image_;
         const auto presented = vkQueuePresentKHR(c_.queue, &present);
-        if (presented == VK_ERROR_OUT_OF_DATE_KHR || (presented == VK_SUBOPTIMAL_KHR && !compositor_rotates_))
+        if (presented == VK_ERROR_SURFACE_LOST_KHR)
+            surface_lost_ = stale_ = true;
+        else if (presented == VK_ERROR_OUT_OF_DATE_KHR || (presented == VK_SUBOPTIMAL_KHR && !compositor_rotates_))
             stale_ = true;
         else if (presented == VK_SUBOPTIMAL_KHR)
             ; // the compositor turns the images (create_swapchain)
@@ -2403,8 +2433,7 @@ class WindowBackend final : public IRenderBackend
         if (!names)
             throw VulkanError(std::string("SDL_Vulkan_GetInstanceExtensions: ") + SDL_GetError());
         create_instance(c_, options, std::vector<const char *>(names, names + count));
-        if (!SDL_Vulkan_CreateSurface(window_, c_.instance, nullptr, &surface_))
-            throw VulkanError(std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError());
+        create_surface();
         create_device(c_, true, [&](VkPhysicalDevice physical, std::uint32_t family) {
             VkBool32 supported = VK_FALSE;
             vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, surface_, &supported);
