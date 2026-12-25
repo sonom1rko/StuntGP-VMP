@@ -15,13 +15,8 @@ Dreiji: Original porter for the DirectX12 Port\
 The community on the [Trickstart](https://discord.gg/ykzAWnA) Discord Server
 
 # Known Issues:
-Nothing for now :)
-
-# Next Plans:
-- [ ] Full Documentation of the code.
-- [ ] Translation of comments in the code.
-- [ ] Code Optimization.
-- [ ] Hand drawn upscaling of HUD, Buttons, Fonts.
+1. Building on Windows
+2. Multiplayer
 
 # FAQ:
 ### What happend to StuntGP-Unix?
